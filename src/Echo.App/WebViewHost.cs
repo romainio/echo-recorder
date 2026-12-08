@@ -18,21 +18,34 @@ namespace Echo.App;
 ///
 /// The view is locked to the app's own pages: the bridge can delete folders and open
 /// files, so a document that is not one of ours (a link clicked in a CR e-mail body, a
-/// dropped file, a page opened by window.open) must never reach it. Top-level
-/// navigation is limited to <c>file:///…/ui/</c>, external http(s) links open in the
-/// system browser, new windows and downloads are refused, and every bridge message is
-/// checked against the document that posted it.
+/// dropped file, a page opened by window.open) must never reach it. The pages are served
+/// from the https virtual host <see cref="AppHost"/>, top-level navigation is
+/// limited to it, external http(s) links open in the system browser, new windows and
+/// downloads are refused, and every bridge message is checked against the document that
+/// posted it.
 /// </summary>
 public static class WebViewHost
 {
     /// <summary>Virtual host serving the recordings folder (the transcript tab's audio player).</summary>
     public const string RecordingsHost = "echo-recordings";
 
+    /// <summary>
+    /// Virtual host serving the shipped ui folder. A file:// page may load any file:
+    /// address (CSP 'self' matches them all), including UNC paths that open an SMB
+    /// connection; Chromium refuses file: resources to an https page. The name uses the
+    /// reserved .example domain, as the documentation recommends ("never used by real sites"):
+    /// https://learn.microsoft.com/en-us/dotnet/api/microsoft.web.webview2.core.corewebview2.setvirtualhostnametofoldermapping
+    /// </summary>
+    public const string AppHost = "echo-app.example";
+
+    /// <summary>Origin of the app pages, checked by the bridge script.</summary>
+    internal const string AppOrigin = "https://" + AppHost;
+
     private const string Shim = """
 (function(){
   if (window.__echoBridge) return;
   // Only the app's own top-level pages get the bridge (never an iframe, never a remote page).
-  if (window.top !== window || location.protocol !== 'file:') return;
+  if (window.top !== window || location.origin !== 'https://echo-app.example') return;
   window.__echoBridge = true;
   var pending = {}, seq = 0;
   window.chrome.webview.addEventListener('message', function(e){
@@ -69,11 +82,53 @@ public static class WebViewHost
     private static readonly string UiDir =
         Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "ui")).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
 
+    /// <summary>The address of a shipped page on <see cref="AppHost"/>: a file:// URI inside the
+    /// ui folder becomes https://echo-app.example/&lt;path&gt;, query kept. Anything else is
+    /// returned unchanged (and then refused by the navigation lock).</summary>
+    internal static string AppUri(string fileUri)
+    {
+        if (!Uri.TryCreate(fileUri, UriKind.Absolute, out var u) || !u.IsFile) return fileUri;
+        string full;
+        try { full = Path.GetFullPath(u.LocalPath); } catch { return fileUri; }
+        if (!full.StartsWith(UiDir, StringComparison.OrdinalIgnoreCase)) return fileUri;
+        var rel = string.Join('/', full[UiDir.Length..].Split(Path.DirectorySeparatorChar).Select(Uri.EscapeDataString));
+        return $"{AppOrigin}/{rel}{u.Query}";
+    }
+
     public static async Task AttachAsync(WebView2 web, CoreWebView2Environment env, Bridge bridge, Window owner, string fileUri)
     {
         await web.EnsureCoreWebView2Async(env);
         var core = web.CoreWebView2;
 
+        // A file dropped on the window would otherwise replace the app page.
+        try { web.AllowExternalDrop = false; } catch (Exception ex) { Log.Error("webview external drop", ex); }
+
+        var dispatcher = owner.Dispatcher;
+        await ConfigureAsync(core, bridge.RecordingsDir,
+            json => OnMessage(core, a => dispatcher.Invoke(a), bridge.DispatchAsync,
+                              () => Native.BeginDrag(new WindowInteropHelper(owner).Handle), json));
+
+        bridge.RecordingsDirChanged = dir =>
+        {
+            try { dispatcher.Invoke(() => MapRecordings(core, dir)); }
+            catch { /* view torn down: the next attach maps the new folder */ }
+        };
+
+        core.Navigate(AppUri(fileUri));
+    }
+
+    /// <summary>
+    /// Everything that makes a view safe to host the bridge, independent of the WPF control:
+    /// settings, the recordings virtual host, the navigation lock, the bridge script, and the
+    /// filter that hands only our own pages' messages to <paramref name="onAppMessage"/>.
+    /// Shared by <see cref="AttachAsync"/> and the WebView2 test bench, so the bench loads the
+    /// pages under exactly the rules the app ships with. <paramref name="openExternal"/>
+    /// replaces the system browser launch (the bench records the address instead).
+    /// </summary>
+    internal static async Task ConfigureAsync(CoreWebView2 core, string recordingsDir, Action<string> onAppMessage,
+                                              Action<string?, bool>? openExternal = null)
+    {
+        var open = openExternal ?? OpenExternal;
         core.Settings.AreDefaultContextMenusEnabled = false;
         core.Settings.IsStatusBarEnabled = false;
 #if DEBUG
@@ -84,26 +139,24 @@ public static class WebViewHost
         core.Settings.AreHostObjectsAllowed = false;
         core.Settings.IsGeneralAutofillEnabled = false;
         core.Settings.IsPasswordAutosaveEnabled = false;
-        // A file dropped on the window would otherwise replace the app page.
-        try { web.AllowExternalDrop = false; } catch (Exception ex) { Log.Error("webview external drop", ex); }
 
         // Serve the recordings folder as https://echo-recordings/ so the transcript tab can
         // stream the "… - Audio.mp3" mixdown in a plain <audio> element (a file:// page
         // cannot reliably reference media files outside its own tree). Re-mapped at once
         // when the user picks another recordings folder (Bridge.RecordingsDirChanged).
-        MapRecordings(core, bridge.RecordingsDir);
-        var dispatcher = owner.Dispatcher;
-        bridge.RecordingsDirChanged = dir =>
-        {
-            try { dispatcher.Invoke(() => MapRecordings(core, dir)); }
-            catch { /* view torn down: the next attach maps the new folder */ }
-        };
+        MapRecordings(core, recordingsDir);
+
+        // The pages themselves. Deny: no other origin (the sandboxed CR preview
+        // included) may load them; the pages' own same-origin loads are not cross-origin.
+        try { core.ClearVirtualHostNameToFolderMapping(AppHost); } catch { /* not mapped yet */ }
+        core.SetVirtualHostNameToFolderMapping(AppHost, UiDir.TrimEnd(Path.DirectorySeparatorChar),
+                                               CoreWebView2HostResourceAccessKind.Deny);
 
         core.NavigationStarting += (_, e) =>
         {
             if (IsAppPage(e.Uri) || IsBlank(e.Uri)) return;
             e.Cancel = true;
-            OpenExternal(e.Uri, e.IsUserInitiated);
+            open(e.Uri, e.IsUserInitiated);
         };
         core.FrameNavigationStarting += (_, e) =>
         {
@@ -111,12 +164,12 @@ public static class WebViewHost
             // the browser, never into the app window.
             if (IsBlank(e.Uri) || IsRecordingsUrl(e.Uri)) return;
             e.Cancel = true;
-            OpenExternal(e.Uri, e.IsUserInitiated);
+            open(e.Uri, e.IsUserInitiated);
         };
         core.NewWindowRequested += (_, e) =>
         {
             e.Handled = true;
-            OpenExternal(e.Uri, e.IsUserInitiated);
+            open(e.Uri, e.IsUserInitiated);
         };
         core.DownloadStarting += (_, e) => { e.Cancel = true; };
 
@@ -133,29 +186,35 @@ public static class WebViewHost
             string json;
             try { json = e.WebMessageAsJson; }
             catch { return; }
-            OnMessage(core, dispatcher, bridge, owner, json);
+            onAppMessage(json);
         };
-
-        core.Navigate(fileUri);
     }
+
+    /// <summary>
+    /// Access of the app pages to the recordings host. DenyCors still serves what a
+    /// DOM element references (the &lt;audio&gt; player, an &lt;img&gt;) and refuses every access subject
+    /// to a CORS check (fetch, XHR, crossorigin media). Proved on the real page by the WebView2
+    /// bench: metadata, playback and seeking of an MP3, and an image.
+    /// https://learn.microsoft.com/en-us/dotnet/api/microsoft.web.webview2.core.corewebview2hostresourceaccesskind
+    /// </summary>
+    internal const CoreWebView2HostResourceAccessKind RecordingsAccess = CoreWebView2HostResourceAccessKind.DenyCors;
 
     private static void MapRecordings(CoreWebView2 core, string dir)
     {
         try
         {
             try { core.ClearVirtualHostNameToFolderMapping(RecordingsHost); } catch { /* not mapped yet */ }
-            core.SetVirtualHostNameToFolderMapping(RecordingsHost, dir, CoreWebView2HostResourceAccessKind.Allow);
+            core.SetVirtualHostNameToFolderMapping(RecordingsHost, dir, RecordingsAccess);
         }
         catch (Exception ex) { Log.Error("virtual host mapping", ex); }
     }
 
-    /// <summary>True for a file:// document inside the shipped ui folder.</summary>
+    /// <summary>True for a document served by <see cref="AppHost"/> (the shipped ui folder).
+    /// A file:// copy of the pages is not an app page.</summary>
     internal static bool IsAppPage(string? uri)
-    {
-        if (string.IsNullOrWhiteSpace(uri) || !Uri.TryCreate(uri, UriKind.Absolute, out var u) || !u.IsFile) return false;
-        try { return Path.GetFullPath(u.LocalPath).StartsWith(UiDir, StringComparison.OrdinalIgnoreCase); }
-        catch { return false; }
-    }
+        => !string.IsNullOrWhiteSpace(uri) && Uri.TryCreate(uri, UriKind.Absolute, out var u)
+           && u.Scheme == Uri.UriSchemeHttps && u.IsDefaultPort
+           && string.Equals(u.Host, AppHost, StringComparison.OrdinalIgnoreCase);
 
     private static bool IsBlank(string? uri)
         => uri is not null && (uri.Equals("about:blank", StringComparison.OrdinalIgnoreCase)
@@ -177,7 +236,13 @@ public static class WebViewHost
 
     private static string Trim(string? s) => s is null ? "" : s.Length <= 120 ? s : s[..120] + "…";
 
-    private static void OnMessage(CoreWebView2 core, Dispatcher dispatcher, Bridge bridge, Window owner, string json)
+    /// <summary>
+    /// One message from an app page: a drag request, or a bridge call answered by
+    /// <paramref name="dispatch"/> off the UI thread and posted back through
+    /// <paramref name="onUi"/>. The test bench passes its own dispatcher and fake bridge.
+    /// </summary>
+    internal static void OnMessage(CoreWebView2 core, Action<Action> onUi,
+                                   Func<string, JsonElement[], Task<object?>> dispatch, Action beginDrag, string json)
     {
         JsonElement root;
         try { root = JsonDocument.Parse(json).RootElement; }
@@ -186,7 +251,7 @@ public static class WebViewHost
         // Frameless window drag request.
         if (root.TryGetProperty("__drag", out var dragEl) && dragEl.ValueKind == JsonValueKind.True)
         {
-            try { Native.BeginDrag(new WindowInteropHelper(owner).Handle); }
+            try { beginDrag(); }
             catch (Exception ex) { Log.Error("begin drag", ex); }
             return;
         }
@@ -205,7 +270,7 @@ public static class WebViewHost
             bool ok = true;
             object? result = null;
             string? error = null;
-            try { result = await bridge.DispatchAsync(method, args); }
+            try { result = await dispatch(method, args); }
             catch (Exception ex) { ok = false; error = ex.Message; Log.Error($"dispatch {method}", ex); }
 
             string reply;
@@ -216,7 +281,7 @@ public static class WebViewHost
                 reply = JsonSerializer.Serialize(new { __reply = true, id, ok = false, result = (object?)null, error = "serialization error" });
             }
 
-            try { dispatcher.Invoke(() => { try { core.PostWebMessageAsJson(reply); } catch { } }); }
+            try { onUi(() => { try { core.PostWebMessageAsJson(reply); } catch { } }); }
             catch { /* window closing */ }
         });
     }

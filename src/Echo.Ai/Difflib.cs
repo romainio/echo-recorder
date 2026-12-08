@@ -1,13 +1,12 @@
 namespace Echo.Ai;
 
 /// <summary>
-/// Faithful, self-contained port of the tiny slice of CPython's
+/// Self-contained reimplementation of the slice of CPython's
 /// <c>difflib.SequenceMatcher</c> that Echo relies on: the character-level
-/// <c>ratio()</c>. Both the guarded LLM correction pass (<see cref="Postprocess"/>,
-/// <c>apply_llm_corrections</c>) and the text-level echo dedup
-/// (<c>transcribe.echo_analysis</c>) score similarity with
+/// <c>ratio()</c>. Both the guarded LLM correction pass (<see cref="Postprocess"/>)
+/// and the text-level echo dedup (<see cref="EchoDedup"/>) score similarity with
 /// <c>difflib.SequenceMatcher(None, a, b).ratio()</c>; their thresholds only make
-/// sense against the SAME metric, so it is ported here rather than approximated.
+/// sense against the SAME metric, so it is reproduced here rather than approximated.
 ///
 /// Reproduces exactly (for <c>isjunk=None</c>, <c>autojunk=True</c>):
 ///  - <c>__chain_b</c>: the b2j index over the SECOND sequence, with the autojunk

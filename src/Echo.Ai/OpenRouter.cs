@@ -12,13 +12,15 @@ namespace Echo.Ai;
 /// </summary>
 public sealed class OpenRouterApiException : LlmApiException
 {
-    public OpenRouterApiException(int statusCode, string? serverMessage, int attempts, string? model = null)
+    public OpenRouterApiException(int statusCode, string? serverMessage, int attempts, string? model = null,
+        bool dataCollectionDenied = false)
         : base($"OpenRouter API HTTP {statusCode}{(string.IsNullOrWhiteSpace(serverMessage) ? "" : ": " + serverMessage)} (after {attempts} attempt(s))")
     {
         StatusCode = statusCode;
         ServerMessage = serverMessage;
         Attempts = attempts;
         Model = model;
+        DataCollectionDenied = dataCollectionDenied;
     }
 
     public override int StatusCode { get; }
@@ -27,6 +29,20 @@ public sealed class OpenRouterApiException : LlmApiException
 
     /// <summary>Model the refused request named (null when unknown).</summary>
     public string? Model { get; }
+
+    /// <summary>The refused request asked OpenRouter for providers that do not collect user data
+    /// (<c>provider.data_collection = "deny"</c>).</summary>
+    public bool DataCollectionDenied { get; }
+
+    /// <summary>OpenRouter answers 404 when no provider of the model matches the routing
+    /// constraints. With the deny-data-collection routing on, that is the likely cause, so the user is
+    /// told what to change instead of "model not found".</summary>
+    public static string DataPolicyMessage(string? lang, string? model)
+        => lang == "en"
+            ? $"no OpenRouter provider of the model {model ?? ""} accepts the \"deny data collection\" routing (HTTP 404). "
+              + "Choose another model, or turn off \"OpenRouter: deny data collection\" in Settings > Providers"
+            : $"aucun fournisseur OpenRouter du modèle {model ?? ""} n'accepte la consigne de refus de collecte des données (HTTP 404). "
+              + "Choisissez un autre modèle ou désactivez « OpenRouter : refuser la collecte des données » dans Paramètres > Fournisseurs";
 
     public override bool IsContextOverflow => ContextOverflowFromStatus();
 
@@ -38,6 +54,7 @@ public sealed class OpenRouterApiException : LlmApiException
                + "par minute et par jour : attendez puis relancez, ou choisissez un autre modèle dans Paramètres > Fournisseurs",
         401 or 403 => $"clé API OpenRouter refusée (HTTP {StatusCode}). Vérifiez la clé dans Paramètres (openrouter.ai/keys)",
         402 => "crédit OpenRouter insuffisant (HTTP 402). Choisissez un modèle marqué Free ou ajoutez du crédit sur openrouter.ai",
+        404 when DataCollectionDenied => DataPolicyMessage("fr", Model),
         404 => $"modèle OpenRouter {Model ?? ""} introuvable ou indisponible (HTTP 404). Choisissez un autre modèle dans Paramètres > Fournisseurs",
         0 => $"API OpenRouter injoignable ({ServerMessage ?? "erreur réseau"}) après {Attempts} tentatives. Vérifiez la connexion Internet",
         >= 500 => $"service OpenRouter indisponible (HTTP {StatusCode}) malgré {Attempts} tentatives. Réessayez un peu plus tard",
@@ -72,10 +89,16 @@ public sealed class OpenRouterClient : IChatClient, IModelCatalog
     private readonly string _baseUrl;
     private readonly Action<string>? _retryLog;
     private readonly IReadOnlyList<TimeSpan> _retryDelays;
+    private readonly Func<bool>? _denyDataCollection;
 
+    /// <param name="denyDataCollection">Read at each request: true adds
+    /// <c>provider.data_collection = "deny"</c> ("use only providers which do not collect user
+    /// data", https://openrouter.ai/docs/features/provider-routing). Null = never.</param>
     public OpenRouterClient(HttpClient? http = null, string? baseUrl = null,
-        Action<string>? retryLog = null, IReadOnlyList<TimeSpan>? retryDelays = null)
+        Action<string>? retryLog = null, IReadOnlyList<TimeSpan>? retryDelays = null,
+        Func<bool>? denyDataCollection = null)
     {
+        _denyDataCollection = denyDataCollection;
         _http = http ?? new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
         _baseUrl = (baseUrl ?? DefaultBaseUrl).TrimEnd('/');
         _retryLog = retryLog;
@@ -106,13 +129,20 @@ public sealed class OpenRouterClient : IChatClient, IModelCatalog
     private async Task<string> SendChat(string apiKey, string model, IReadOnlyList<ChatMessage> messages,
         double temperature, bool jsonObject, CancellationToken ct)
     {
+        var deny = DenyNow();
         var body = await SendWithRetryAsync(
-            () => JsonPost($"{_baseUrl}/chat/completions", apiKey, BuildChatPayload(model, messages, temperature, jsonObject)),
-            $"chat {model}", model, ct);
+            () => JsonPost($"{_baseUrl}/chat/completions", apiKey, BuildChatPayload(model, messages, temperature, jsonObject, deny)),
+            $"chat {model}", model, ct, deny);
         return ExtractChatContent(body, model);
     }
 
-    public static Dictionary<string, object?> BuildChatPayload(string model, IReadOnlyList<ChatMessage> messages, double temperature, bool jsonObject)
+    private bool DenyNow() => _denyDataCollection?.Invoke() == true;
+
+    /// <summary>Provider routing block of the no-retention option.</summary>
+    private static object DenyRouting => new { data_collection = "deny" };
+
+    public static Dictionary<string, object?> BuildChatPayload(string model, IReadOnlyList<ChatMessage> messages, double temperature, bool jsonObject,
+        bool denyDataCollection = false)
     {
         var payload = new Dictionary<string, object?>
         {
@@ -121,6 +151,7 @@ public sealed class OpenRouterClient : IChatClient, IModelCatalog
             ["messages"] = messages.Select(m => new { role = m.Role, content = m.Content }).ToArray(),
         };
         if (jsonObject) payload["response_format"] = new { type = "json_object" };
+        if (denyDataCollection) payload["provider"] = DenyRouting;
         return payload;
     }
 
@@ -223,12 +254,13 @@ public sealed class OpenRouterClient : IChatClient, IModelCatalog
     {
         try
         {
-            var payload = new
+            var payload = new Dictionary<string, object?>
             {
-                model,
-                messages = new[] { new { role = "user", content = "ping" } },
-                max_tokens = 1,
+                ["model"] = model,
+                ["messages"] = new[] { new { role = "user", content = "ping" } },
+                ["max_tokens"] = 1,
             };
+            if (DenyNow()) payload["provider"] = DenyRouting;
             using var req = JsonPost($"{_baseUrl}/chat/completions", apiKey, payload);
             using var resp = await _http.SendAsync(req, ct);
             var body = await resp.Content.ReadAsStringAsync(ct);
@@ -332,7 +364,8 @@ public sealed class OpenRouterClient : IChatClient, IModelCatalog
         return s.Length <= 300 ? s : s[..300] + "…";
     }
 
-    private async Task<string> SendWithRetryAsync(Func<HttpRequestMessage> makeRequest, string opLabel, string model, CancellationToken ct)
+    private async Task<string> SendWithRetryAsync(Func<HttpRequestMessage> makeRequest, string opLabel, string model, CancellationToken ct,
+        bool dataCollectionDenied = false)
     {
         for (int attempt = 0; ; attempt++)
         {
@@ -348,7 +381,7 @@ public sealed class OpenRouterClient : IChatClient, IModelCatalog
 
                 var serverMsg = ExtractServerMessage(body);
                 if (!LlmApiException.IsRetryableStatus(status) || attempt >= _retryDelays.Count)
-                    throw new OpenRouterApiException(status, serverMsg, attempt + 1, model);
+                    throw new OpenRouterApiException(status, serverMsg, attempt + 1, model, dataCollectionDenied);
                 delay = RetryDelay(resp, _retryDelays[attempt]);
                 why = $"HTTP {status}" + (status == 429 ? " (limite de débit)" : "");
             }

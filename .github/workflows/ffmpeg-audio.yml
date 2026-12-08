@@ -1,7 +1,6 @@
 # Builds the audio-only, LGPL FFmpeg bundled with Echo (tools/ffmpeg-audio/build.sh).
 # Run by hand from the Actions tab. The "ffmpeg-audio" artifact holds the binary, the license texts
-# and the complete source used; tools/get-ffmpeg.ps1 -From <artifact folder> caches it, and
-# publish.ps1 attaches binary and source to every Echo release.
+# and the complete source used. Binary and source are attached to every Echo release.
 name: ffmpeg-audio
 
 on:

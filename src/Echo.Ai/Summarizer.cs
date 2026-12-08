@@ -10,19 +10,18 @@ namespace Echo.Ai;
 /// Produces a short summary of a session's transcript and writes it to
 /// <c>resume.md</c>. Uses the Mistral chat model (same default as the minutes).
 /// Returns the path to the written file.
-/// The Python version capped the transcript at 20 000 chars — on a 1 h 30 meeting
-/// that silently summarized only the first third. Deliberate divergence: a single
-/// call reads up to <see cref="SingleCallCap"/>, and longer transcripts go through
-/// a map-reduce (per-part summaries merged into one) so the WHOLE meeting is covered.
+/// A single call reads up to <see cref="SingleCallCap"/>, and longer transcripts go
+/// through a map-reduce (per-part summaries merged into one) so the WHOLE meeting is
+/// covered, not only its beginning.
 /// </summary>
 public sealed class Summarizer : ISummarizer
 {
-    /// <summary>Single-call ceiling (~50 k tokens — a dense 3 h meeting fits), safe
+    /// <summary>Single-call ceiling (~50 k tokens, enough for a dense 3 h meeting), safe
     /// within mistral-large's 128 k context with room for the prompt and the answer.</summary>
     internal const int SingleCallCap = 200_000;
     /// <summary>Map-reduce part size when the transcript exceeds the single-call cap.</summary>
     internal const int ChunkChars = 150_000;
-    /// <summary>Below this, there is no real content to summarize — write an honest
+    /// <summary>Below this, there is no real content to summarize: write an honest
     /// note instead of letting the model imagine a meeting (faithfulness guard).</summary>
     internal const int MinTranscriptChars = 300;
 
@@ -89,7 +88,7 @@ public sealed class Summarizer : ISummarizer
         return (_client, model, LlmProvider.Mistral);
     }
 
-    /// <summary>Largest transcript sent in ONE call for this provider/model: the historical
+    /// <summary>Largest transcript sent in ONE call for this provider/model:
     /// <see cref="SingleCallCap"/>, lowered to the model's context budget (Llama 3.3 on
     /// Workers AI: ~24 k tokens, i.e. about one hour of meeting).</summary>
     internal static int SingleCallChars(string provider, string model)
@@ -116,18 +115,19 @@ public sealed class Summarizer : ISummarizer
         }
 
         var path = SessionLayout.SummaryPath(sessionDir, settings.AppLang);
-        File.WriteAllText(path, content + "\n", new UTF8Encoding(false));
+        // Model text: no image, link or HTML tag for the Markdown viewers that would load them.
+        File.WriteAllText(path, MarkdownSafety.Neutralize(content) + "\n", new UTF8Encoding(false));
         return path;
     }
 
     private async Task<string> Complete(IChatClient client, string apiKey, string model, string provider, string prompt, CancellationToken ct)
     {
         var messages = new List<ChatMessage> { new("system", SystemGuard), new("user", prompt) };
-        // jsonObject:false — plain prose. JSON mode here made the model answer
-        // {"content": "..."} which then showed up verbatim in the Résumé tab.
+        // jsonObject:false: plain prose. In JSON mode the model answers
+        // {"content": "..."}, which would show up verbatim in the summary tab.
         var content = UnwrapJsonContent((await client.ChatCompleteAsync(apiKey, model, messages, temperature: 0.2, jsonObject: false, ct)).Trim());
-        // An empty answer (Gemini safety block, unknown Workers AI shape) used to be written as an
-        // empty resume.md that looked like a finished summary.
+        // An empty answer (Gemini safety block, unknown Workers AI shape) is an error: an empty
+        // resume.md would look like a finished summary.
         if (content.Trim().Length == 0)
             throw new LlmEmptyResponseException(provider, model, truncated: false);
         return content;
@@ -203,9 +203,9 @@ public sealed class Summarizer : ISummarizer
     }
 
     /// <summary>
-    /// Defensive: if the model still wrapped its answer in a JSON object
+    /// Defensive: if the model wraps its answer in a JSON object
     /// ({"content": "..."} or any single-string-property object), unwrap it.
-    /// Also heals old resume.md files when regenerated.
+    /// Also repairs existing resume.md files of that shape when they are regenerated.
     /// </summary>
     internal static string UnwrapJsonContent(string content)
     {
@@ -224,7 +224,7 @@ public sealed class Summarizer : ISummarizer
             }
             if (props == 1 && !string.IsNullOrWhiteSpace(single)) return single!.Trim();
         }
-        catch { /* not JSON after all — keep as-is */ }
+        catch { /* not JSON after all: keep as-is */ }
         return content;
     }
 

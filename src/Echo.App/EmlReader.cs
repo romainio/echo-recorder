@@ -6,8 +6,8 @@ namespace Echo.App;
 /// <summary>
 /// Minimal reader for the .eml drafts written by the minutes generator (single-part
 /// text/html with X-Unsent:1, UTF-8, 8bit). Returns the body + its kind ("html" or
-/// "text") for the Compte-rendu preview tab. Not a general MIME parser — the .eml
-/// shape is fixed by <c>MinutesGenerator.WriteEml</c>.
+/// "text") for the minutes preview tab. Not a general MIME parser: the .eml shape is
+/// fixed by <c>MinutesGenerator.WriteEml</c>.
 /// </summary>
 public static class EmlReader
 {

@@ -21,7 +21,7 @@ public static class LlmProvider
     public static bool IsCloudflare(string? provider)
         => string.Equals((provider ?? "").Trim(), Cloudflare, StringComparison.OrdinalIgnoreCase);
 
-    /// <summary>Canonical lower-case id; anything unknown or blank maps to Mistral (historical default).</summary>
+    /// <summary>Canonical lower-case id; anything unknown or blank maps to Mistral (the default provider).</summary>
     public static string Normalize(string? provider)
     {
         var p = (provider ?? "").Trim().ToLowerInvariant();
@@ -126,7 +126,7 @@ public abstract class LlmApiException : Exception
     /// <summary>429 (rate limit) and 5xx (server) are transient; 0 = network, also transient.</summary>
     public static bool IsRetryableStatus(int status) => status == 0 || status == 429 || status >= 500;
 
-    /// <summary>French, user-facing, actionable — shown in toasts/balloons.</summary>
+    /// <summary>French, user-facing, actionable: shown in toasts/balloons.</summary>
     public abstract string UserMessage { get; }
 
     /// <summary>Recognises the "prompt too long" wording of the three providers:

@@ -5,10 +5,13 @@ using Echo.Core.Abstractions;
 namespace Echo.Core.Storage;
 
 /// <summary>
-/// Mistral API key storage (secret_store.py). Default backend is Windows DPAPI
-/// (per-user) with entropy "Voxra" — byte-identical to the Python app so an
-/// existing secret.bin keeps decrypting. Also supports env and plain-text backends.
-/// The key is NEVER written to settings.json — only the backend name is.
+/// Mistral API key storage. Default backend is Windows DPAPI (per-user) with entropy
+/// "Voxra", which must stay byte-identical so an existing secret.bin keeps decrypting.
+/// Also supports env and plain-text backends.
+/// The key is NEVER written to settings.json: only the backend name is.
+/// Decrypted keys are NEVER copied into the process environment either, or every
+/// child process (ffmpeg, the update script, a browser or Office started by Echo) would
+/// inherit them. A variable that is already set (by the user) is still read, and wins.
 /// </summary>
 public sealed class SecretStore : ISecretStore
 {
@@ -21,15 +24,35 @@ public sealed class SecretStore : ISecretStore
         _settings = settings;
     }
 
+    /// <summary>User-scope environment access (legacy "env" key store); a seam so the tests
+    /// never touch the real HKCU\Environment.</summary>
+    internal Func<string, string?> GetUserEnv { get; set; } =
+        n => Environment.GetEnvironmentVariable(n, EnvironmentVariableTarget.User);
+    internal Action<string, string?> SetUserEnv { get; set; } =
+        (n, v) => Environment.SetEnvironmentVariable(n, v, EnvironmentVariableTarget.User);
+
+    /// <summary>True when the key of <paramref name="provider"/> comes from an environment
+    /// variable of this process (it then wins over the key saved in Echo): the settings page
+    /// can say so.</summary>
+    public bool KeyFromEnvironment(string? provider)
+    {
+        var name = (provider ?? "").Trim().ToLowerInvariant() switch
+        {
+            EchoConstants.ProviderGemini => EchoConstants.EnvGoogleApiKey,
+            EchoConstants.ProviderCloudflare => EchoConstants.EnvCloudflareApiToken,
+            EchoConstants.ProviderOpenRouter => EchoConstants.EnvOpenRouterApiKey,
+            EchoConstants.ProviderMistral or "" => EchoConstants.EnvApiKey,
+            _ => null,
+        };
+        return name is not null && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(name));
+    }
+
     public string? ResolveKey()
     {
         var env = Environment.GetEnvironmentVariable(EchoConstants.EnvApiKey);
         if (!string.IsNullOrWhiteSpace(env)) return env.Trim();
 
         var (key, _) = LoadAny(_settings.Current.KeyStore);
-        if (!string.IsNullOrWhiteSpace(key))
-            // repopulate process env so any child inherits it
-            Environment.SetEnvironmentVariable(EchoConstants.EnvApiKey, key);
         return key;
     }
 
@@ -43,12 +66,9 @@ public sealed class SecretStore : ISecretStore
         StoreDpapi(key);
         ClearOthers("dpapi");
 
-        // Mutate a clone under the store lock: writing into the shared Current instance raced
-        // with concurrent bridge calls.
+        // Mutate a clone under the store lock: writing into the shared Current instance would
+        // race with concurrent bridge calls.
         _settings.Update(s => s.KeyStore = "dpapi");
-
-        Environment.SetEnvironmentVariable(EchoConstants.EnvApiKey, key);
-        Environment.SetEnvironmentVariable(EchoConstants.EnvApiKey, key, EnvironmentVariableTarget.Process);
     }
 
     public void Clear()
@@ -76,7 +96,7 @@ public sealed class SecretStore : ISecretStore
     private string? LoadBackend(string backend) => backend switch
     {
         "dpapi" => LoadDpapi(),
-        "env" => Environment.GetEnvironmentVariable(EchoConstants.EnvApiKey, EnvironmentVariableTarget.User),
+        "env" => GetUserEnv(EchoConstants.EnvApiKey),
         "plain" => File.Exists(_paths.SecretTxt) ? File.ReadAllText(_paths.SecretTxt).Trim() : null,
         _ => null,
     };
@@ -95,7 +115,12 @@ public sealed class SecretStore : ISecretStore
             {
                 case "dpapi": if (File.Exists(_paths.SecretBin)) File.Delete(_paths.SecretBin); break;
                 case "plain": if (File.Exists(_paths.SecretTxt)) File.Delete(_paths.SecretTxt); break;
-                case "env": Environment.SetEnvironmentVariable(EchoConstants.EnvApiKey, null, EnvironmentVariableTarget.User); break;
+                // The user variable is deleted only when Echo wrote it (legacy "env" key store):
+                // a MISTRAL_API_KEY the user set for other tools is not Echo's to remove.
+                case "env":
+                    if (string.Equals(_settings.Current.KeyStore, "env", StringComparison.OrdinalIgnoreCase))
+                        SetUserEnv(EchoConstants.EnvApiKey, null);
+                    break;
             }
         }
         catch { /* best effort */ }
@@ -130,10 +155,7 @@ public sealed class SecretStore : ISecretStore
     {
         var env = Environment.GetEnvironmentVariable(EchoConstants.EnvGoogleApiKey);
         if (!string.IsNullOrWhiteSpace(env)) return env.Trim();
-        var key = LoadGoogleDpapi();
-        if (!string.IsNullOrWhiteSpace(key))
-            Environment.SetEnvironmentVariable(EchoConstants.EnvGoogleApiKey, key);
-        return key;
+        return LoadGoogleDpapi();
     }
 
     public bool GoogleKeyPresent() => !string.IsNullOrWhiteSpace(ResolveGoogleKey());
@@ -145,8 +167,6 @@ public sealed class SecretStore : ISecretStore
         var enc = ProtectedData.Protect(Encoding.UTF8.GetBytes(key), EchoConstants.DpapiEntropy, DataProtectionScope.CurrentUser);
         Directory.CreateDirectory(_paths.SettingsDir);
         File.WriteAllBytes(_paths.SecretGoogleBin, enc);
-        Environment.SetEnvironmentVariable(EchoConstants.EnvGoogleApiKey, key);
-        Environment.SetEnvironmentVariable(EchoConstants.EnvGoogleApiKey, key, EnvironmentVariableTarget.Process);
     }
 
     public void ClearGoogle()
@@ -165,10 +185,7 @@ public sealed class SecretStore : ISecretStore
     {
         var env = Environment.GetEnvironmentVariable(EchoConstants.EnvCloudflareApiToken);
         if (!string.IsNullOrWhiteSpace(env)) return env.Trim();
-        var key = LoadDpapiFile(_paths.SecretCloudflareBin);
-        if (!string.IsNullOrWhiteSpace(key))
-            Environment.SetEnvironmentVariable(EchoConstants.EnvCloudflareApiToken, key);
-        return key;
+        return LoadDpapiFile(_paths.SecretCloudflareBin);
     }
 
     public bool CloudflareKeyPresent() => !string.IsNullOrWhiteSpace(ResolveCloudflareKey());
@@ -180,7 +197,6 @@ public sealed class SecretStore : ISecretStore
         var enc = ProtectedData.Protect(Encoding.UTF8.GetBytes(key), EchoConstants.DpapiEntropy, DataProtectionScope.CurrentUser);
         Directory.CreateDirectory(_paths.SettingsDir);
         File.WriteAllBytes(_paths.SecretCloudflareBin, enc);
-        Environment.SetEnvironmentVariable(EchoConstants.EnvCloudflareApiToken, key);
     }
 
     public void ClearCloudflare()
@@ -197,10 +213,7 @@ public sealed class SecretStore : ISecretStore
     {
         var env = Environment.GetEnvironmentVariable(EchoConstants.EnvOpenRouterApiKey);
         if (!string.IsNullOrWhiteSpace(env)) return env.Trim();
-        var key = LoadDpapiFile(_paths.SecretOpenRouterBin);
-        if (!string.IsNullOrWhiteSpace(key))
-            Environment.SetEnvironmentVariable(EchoConstants.EnvOpenRouterApiKey, key);
-        return key;
+        return LoadDpapiFile(_paths.SecretOpenRouterBin);
     }
 
     public bool OpenRouterKeyPresent() => !string.IsNullOrWhiteSpace(ResolveOpenRouterKey());
@@ -212,7 +225,6 @@ public sealed class SecretStore : ISecretStore
         var enc = ProtectedData.Protect(Encoding.UTF8.GetBytes(key), EchoConstants.DpapiEntropy, DataProtectionScope.CurrentUser);
         Directory.CreateDirectory(_paths.SettingsDir);
         File.WriteAllBytes(_paths.SecretOpenRouterBin, enc);
-        Environment.SetEnvironmentVariable(EchoConstants.EnvOpenRouterApiKey, key);
     }
 
     public void ClearOpenRouter()

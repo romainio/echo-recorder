@@ -48,6 +48,10 @@ public sealed class ContactsStore : IContactsStore
         }
     }
 
+    // True while contacts.json is unreadable and no copy of it could be made: the file is then
+    // never overwritten, the address book only lives in memory.
+    private bool _copyPending;
+
     private Dictionary<string, string> LoadMap()
     {
         try
@@ -59,13 +63,49 @@ public sealed class ContactsStore : IContactsStore
                        ?? new Dictionary<string, string>();
             }
         }
-        catch { /* ignore corrupt file */ }
+        catch
+        {
+            // Keep the unreadable file's bytes aside (contacts.bad-<stamp>.json) so the next
+            // save does not replace it with the new entry alone, then start from empty.
+            BackupUnreadable();
+        }
         return new Dictionary<string, string>();
     }
 
+    private void BackupUnreadable()
+    {
+        try
+        {
+            var bytes = File.ReadAllBytes(_paths.ContactsFile);
+            foreach (var existing in Directory.EnumerateFiles(_paths.DataDir, "contacts.bad*.json"))
+            {
+                try { if (File.ReadAllBytes(existing).AsSpan().SequenceEqual(bytes)) return; }
+                catch { /* unreadable copy: ignore */ }
+            }
+            var stamp = DateTime.Now.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture);
+            var bad = Path.Combine(_paths.DataDir, $"contacts.bad-{stamp}.json");
+            for (int n = 2; File.Exists(bad); n++) bad = Path.Combine(_paths.DataDir, $"contacts.bad-{stamp}-{n}.json");
+            File.Copy(_paths.ContactsFile, bad, overwrite: false);
+        }
+        catch { _copyPending = true; }
+    }
+
+    /// <summary>Atomic write (temp file then move): a crash mid-write never leaves a torn
+    /// contacts.json that the next start would discard.</summary>
     private void SaveMap()
     {
+        if (_copyPending) return;
         Directory.CreateDirectory(_paths.DataDir);
-        File.WriteAllText(_paths.ContactsFile, JsonSerializer.Serialize(_map, Opts));
+        var tmp = _paths.ContactsFile + ".tmp";
+        try
+        {
+            File.WriteAllText(tmp, JsonSerializer.Serialize(_map, Opts));
+            File.Move(tmp, _paths.ContactsFile, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
+            throw;
+        }
     }
 }

@@ -8,13 +8,22 @@ using Echo.Teams;
 namespace Echo.App;
 
 /// <summary>
-/// Composition root — builds every concrete service and wires the
-/// <see cref="SessionManager"/> orchestrator (see docs/contract/platform.md).
+/// Composition root: builds every concrete service and wires the
+/// <see cref="SessionManager"/> orchestrator.
 /// Resolves the circular StoragePaths↔SettingsStore dependency (paths needs the
 /// current recordings dir, which lives in settings).
 /// </summary>
 public sealed class AppServices
 {
+    /// <summary>
+    /// HTTP client of the Gemini backend. The upload address handed back by the Files
+    /// API is checked against Google's API domain before the audio goes out; an automatic 3xx
+    /// redirect would then carry the audio and the key header to a host nobody checked, so
+    /// redirects are not followed. Same 10 minute timeout as the client's own default.
+    /// </summary>
+    internal static System.Net.Http.HttpClient NoRedirectHttp()
+        => new(new System.Net.Http.HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromMinutes(10) };
+
     public StoragePaths Paths { get; }
     public SettingsStore Settings { get; }
     public SecretStore Secret { get; }
@@ -31,33 +40,29 @@ public sealed class AppServices
     public MinutesGenerator Minutes { get; }
     public Summarizer Summarizer { get; }
 
-    /// <summary>Last available update detected by check/startup (shared with apply), mirroring
-    /// the Python <c>_update_info</c> module global.</summary>
+    /// <summary>Last available update detected by check/startup (shared with apply).</summary>
     public Echo.Core.Models.UpdateInfo? LastUpdate { get; set; }
 
     public AppServices()
     {
         SettingsStore settings = null!;
-        var paths = new StoragePaths(() => settings?.Current.RecordingsDir);
-        settings = new SettingsStore(paths);
-        // Trace every settings write (and every failed read) into echo.log: "my choice was
-        // not saved" must be answerable from the log at the moment of the click.
-        settings.Log = Log.Info;
+        var paths = new StoragePaths(() => settings?.Current.RecordingsDir) { Log = Log.Info };
+        // Trace every settings write (and every failed read, the very first load included)
+        // into echo.log: "my choice was not saved" must be answerable from the log.
+        settings = new SettingsStore(paths, log: Log.Info);
         var secret = new SecretStore(paths, settings);
         var contacts = new ContactsStore(paths);
 
-        // Startup settings fingerprint — pins the file-vs-runtime mystery (2026-07-17: the app
-        // ran with auto_minutes=false / capture_mode!=endpoint although settings.json held
-        // true/endpoint). Logs the EXACT path read + what Load() produced, so the next launch
-        // shows whether the file, the path, or a downstream reader is at fault.
+        // Startup settings fingerprint: logs what Load() produced next to the raw file content,
+        // so a setting that does not match settings.json can be traced to the file, the path,
+        // or a downstream reader.
         try
         {
             var sc = settings.Current;
             // RAW disk view read in the SAME process at the SAME instant: if these differ from
             // Current, the store diverges from its own file (a bug); if raw ALREADY shows the
             // "wrong" values while an outside shell sees others, the process is served a
-            // DIFFERENT file content for the same path (container/virtualization redirection —
-            // the 2026-07-17 15:33 startup read auto_minutes=false from a file holding true).
+            // DIFFERENT file content for the same path (container/virtualization redirection).
             string rawAm = "?", rawCm = "?", rawLen = "?";
             try
             {
@@ -69,10 +74,11 @@ public sealed class AppServices
                 if (m2.Success) rawCm = m2.Groups[1].Value;
             }
             catch (Exception rex) { rawAm = "read-error: " + rex.GetType().Name; }
-            Log.Info($"[settings] startup: file={paths.SettingsFile} exists={System.IO.File.Exists(paths.SettingsFile)} " +
+            // No path here: the user name and the chosen folder stay out of the log.
+            Log.Info($"[settings] startup: settings.json exists={System.IO.File.Exists(paths.SettingsFile)} " +
                      $"auto_transcribe={sc.AutoTranscribe} auto_minutes={sc.AutoMinutes} capture_mode={sc.CaptureMode} " +
                      $"raw(auto_minutes={rawAm}, capture_mode={rawCm}, len={rawLen}) " +
-                     $"recordings_dir={paths.RecordingsDir}");
+                     $"recordings_dir={(string.IsNullOrWhiteSpace(sc.RecordingsDir) ? "default" : "custom")}");
         }
         catch (Exception ex) { Log.Error("settings fingerprint", ex); }
 
@@ -82,10 +88,10 @@ public sealed class AppServices
         var notifier = new TrayNotifier();
         var query = new SessionQuery(paths, contacts, i18n);
 
-        // Retry traces (429/5xx backoff) go to echo.log — diagnosable, not toast spam.
+        // Retry traces (429/5xx backoff) go to echo.log: diagnosable, not toast spam.
         // On a rate limit (429), also surface ONE throttled toast: a free-tier key can turn
-        // post-meeting processing into a several-minute wait, and a silent "traitement en
-        // cours" reads as a freeze (user feedback 2026-07-16). Throttled to 4 min.
+        // post-meeting processing into a several-minute wait, and a silent "processing"
+        // status reads as a freeze. Throttled to 4 min.
         var lastRateToast = DateTime.MinValue;
         Action<string> retryLog = msg =>
         {
@@ -120,7 +126,7 @@ public sealed class AppServices
         // Optional Gemini backend (same retry/toast behaviour); only exercised when the
         // user selects the Gemini provider for transcription and/or CR in Settings.
         // transcription_lang: "auto" imposes nothing, "fr"/"en" are passed to the model.
-        var gemini = new GeminiClient(retryLog: retryLog, language: () => settings.Current.TranscriptionLang);
+        var gemini = new GeminiClient(NoRedirectHttp(), retryLog: retryLog, language: () => settings.Current.TranscriptionLang);
         // Cloudflare Workers AI (Whisper + OpenAI-compatible chat). The account id is read
         // from settings at call time so a change in the Settings page applies at once.
         var cloudflare = new CloudflareClient(() => settings.Current.CloudflareAccountId, retryLog: retryLog,
@@ -129,25 +135,32 @@ public sealed class AppServices
             // meeting from being decoded as English on a noisy passage.
             language: () => settings.Current.TranscriptionLang is "fr" or "en" ? settings.Current.TranscriptionLang : null);
         // OpenRouter: chat only (CR, summary, postprocess); it has no transcription API.
-        var openRouter = new OpenRouterClient(retryLog: retryLog);
+        // The deny-data-collection switch is read at each request, so it applies at once.
+        var openRouter = new OpenRouterClient(retryLog: retryLog,
+            denyDataCollection: () => settings.Current.OpenRouterDenyDataCollection);
         var vocab = new Vocabulary();
         var transcriber = new Transcriber(mistral, mistral, gemini, gemini, vocab,
             cloudflareTranscribe: cloudflare, cloudflareChat: cloudflare, openRouterChat: openRouter);
         var minutes = new MinutesGenerator(mistral, gemini, vocab, cloudflareChat: cloudflare, openRouterChat: openRouter);
         var summarizer = new Summarizer(mistral, gemini, cloudflareChat: cloudflare, openRouterChat: openRouter);
-        // Log wired (it was NOT: `new TeamsMonitor()` left every [Echo.Teams] diagnostic
-        // silent in prod — the 2026-07-16 compact-view meeting left no trace). Alert = the
-        // rare user-facing toast (compact view → "agrandissez la fenêtre").
+        // The log must be wired: without it every [Echo.Teams] diagnostic is silent. Alert =
+        // the rare user-facing toast (e.g. compact view: ask the user to enlarge the window).
         var teams = new TeamsMonitor(log: Log.Info);
         teams.Alert += msg => notifier.Notify(msg);
         var importer = new TeamsTranscriptImporter();
 
         // Audio events: "[Echo.Audio] …" messages are diagnostics (loopback drift every
-        // 30 s, restart details) — log-only. The rest (mode fallback, inaudible mic/
+        // 30 s, restart details), log-only. The rest (mode fallback, inaudible mic/
         // participants) are real user alerts and go through the notifier.
         Action<string> audioNotify = msg =>
         {
-            if (msg.StartsWith("[Echo.Audio]", StringComparison.Ordinal)) Log.Info(msg);
+            if (i18n.TrackStopMessage(msg) is { } stopped)
+            {
+                // A track stopped on a write failure (disk full, WAV size limit): say why.
+                Log.Info(msg);
+                notifier.Notify(stopped);
+            }
+            else if (msg.StartsWith("[Echo.Audio]", StringComparison.Ordinal)) Log.Info(msg);
             else notifier.Notify(msg);
         };
         Func<IAudioCaptureService> audioFactory =
@@ -155,6 +168,10 @@ public sealed class AppServices
 
         var session = new SessionManager(audioFactory, teams, transcriber, minutes, summarizer,
             vocab, settings, secret, paths, notifier, i18n);
+        // A Teams meeting folder takes its subject in its name after the stop. This relies on two
+        // guards in Bridge: a renamed path is followed (UnderRecordings) and a manual capture
+        // holds the folder (CaptureNow).
+        session.RenameFolderAtStop = true;
 
         Paths = paths;
         Settings = settings;

@@ -1,8 +1,7 @@
 namespace Echo.Core.Storage;
 
 /// <summary>
-/// Small facts about a session folder shared by the engine, the list and the sweeper
-/// (each used to carry its own copy of these checks).
+/// Small facts about a session folder shared by the engine, the list and the sweeper.
 /// </summary>
 public static class SessionFiles
 {
@@ -12,7 +11,7 @@ public static class SessionFiles
     /// <summary>
     /// Something a transcription can be run on: a mic/system track (.wav or its .mp3 archive)
     /// with more than a header, or the "… - Audio.mp3" listening mixdown. False once the
-    /// retention policy purged the audio: "Relancer la transcription" is then pointless.
+    /// retention policy purged the audio: retrying the transcription is then pointless.
     /// </summary>
     public static bool HasAudio(string dir)
     {
@@ -29,7 +28,7 @@ public static class SessionFiles
         catch { return false; }
     }
 
-    /// <summary>A compte rendu in either language or a legacy name (see <see cref="SessionLayout.IsCr"/>).</summary>
+    /// <summary>Minutes (CR) in either language or under a legacy name (see <see cref="SessionLayout.IsCr"/>).</summary>
     public static bool HasCr(string dir) => SessionLayout.HasCr(dir);
 
     public static bool SamePath(string a, string b)
@@ -39,7 +38,7 @@ public static class SessionFiles
     /// <summary>
     /// <paramref name="dir"/> if free, else "<paramref name="dir"/> (2)", "(3)"…: two sessions
     /// started in the same minute with the same name must never share a folder (the second
-    /// one overwrote the WAVs of the first, still being transcribed).
+    /// one would overwrite the WAVs of the first, which may still be in transcription).
     /// </summary>
     public static string UniqueDir(string dir)
     {

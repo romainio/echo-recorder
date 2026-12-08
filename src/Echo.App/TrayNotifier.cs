@@ -4,9 +4,8 @@ using Echo.Core.Abstractions;
 namespace Echo.App;
 
 /// <summary>
-/// <see cref="INotifier"/> implementation with the Python routing rule (echo_ui): a
-/// message becomes an in-app toast when a window is visible (drained by
-/// <c>Api.poll_toasts</c>), otherwise a silent tray balloon. The toast queue is
+/// <see cref="INotifier"/> implementation. A message becomes an in-app toast when a window
+/// is visible (drained by <c>Api.poll_toasts</c>), otherwise a silent tray balloon. The toast queue is
 /// thread-safe (engine notifications arrive from background tasks).
 /// </summary>
 public sealed class TrayNotifier : INotifier
@@ -21,7 +20,8 @@ public sealed class TrayNotifier : INotifier
     public void Notify(string message)
     {
         if (string.IsNullOrWhiteSpace(message)) return;
-        Log.Info($"notify: {message}");
+        // The text often names the meeting: the log keeps its length only.
+        Log.Info($"notify: {Echo.Core.Storage.LogRef.Text(message)}");
         if (_mainVisible || _widgetVisible) _toasts.Enqueue(message);
         else
         {

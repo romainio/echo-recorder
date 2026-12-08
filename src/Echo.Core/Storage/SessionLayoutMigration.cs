@@ -6,10 +6,10 @@ namespace Echo.Core.Storage;
 ///  1. every technical file at the root moves into the hidden .echo\ (json, status, tracks,
 ///     intermediates, Infos réunion.txt, flag.txt…);
 ///  2. transcripts: with a "Processed Transcript" the raw one goes to .echo\transcript-raw.txt and
-///     the corrected one becomes "&lt;Titre&gt; - Transcript.txt"; without, the raw one takes that name;
-///  3. CR ("Minutes"/"Summary"/"Compte rendu", any format) become "&lt;Titre&gt; - Compte rendu.*"
-///     (EN "Minutes"), resume.md becomes "&lt;Titre&gt; - Résumé.md" (EN "Summary"), the mixdown
-///     "&lt;Titre&gt; - Audio.mp3": the language is app_lang at the time of the migration.
+///     the corrected one becomes "&lt;Title&gt; - Transcript.txt"; without, the raw one takes that name;
+///  3. CR ("Minutes"/"Summary"/"Compte rendu", any format) become "&lt;Title&gt; - Compte rendu.*"
+///     (EN "Minutes"), resume.md becomes "&lt;Title&gt; - Résumé.md" (EN "Summary"), the mixdown
+///     "&lt;Title&gt; - Audio.mp3": the language is app_lang at the time of the migration.
 /// Only MOVES: never a copy, never an overwrite (an existing target leaves the source where it
 /// is, logged), never a delete. A session being processed by this Echo is skipped, a move that
 /// fails (locked file) is logged and the session is retried at the next start. Idempotent: a
@@ -30,7 +30,7 @@ public static class SessionLayoutMigration
 
         foreach (var dir in dirs)
         {
-            var name = Path.GetFileName(dir);
+            var name = LogRef.Session(dir);
             try
             {
                 if (SessionLayout.IsLayoutDone(dir) || !LooksLikeSession(dir)) continue;
@@ -65,7 +65,7 @@ public static class SessionLayoutMigration
 
     private static (int Moved, int Skipped) MigrateSession(string dir, string? lang, Action<string>? log)
     {
-        var folder = Path.GetFileName(dir);
+        var folder = LogRef.Session(dir);
         DateTime? stamp = null;
         try { stamp = Directory.GetLastWriteTimeUtc(dir); } catch { }
 
@@ -84,11 +84,11 @@ public static class SessionLayoutMigration
                 case SessionLayout.MoveResult.Moved: moved++; break;
                 case SessionLayout.MoveResult.Collision:
                     skipped++;
-                    log?.Invoke($"[layout] {folder} : « {Path.GetFileName(src)} » laissé en place, « {Path.GetFileName(dst)} » existe déjà.");
+                    log?.Invoke($"[layout] {folder} : « {LogRef.File(src)} » laissé en place, « {LogRef.File(dst)} » existe déjà.");
                     break;
                 case SessionLayout.MoveResult.Failed:
                     skipped++; failed = true;
-                    log?.Invoke($"[layout] {folder} : « {Path.GetFileName(src)} » non déplacé (fichier verrouillé ?), nouvel essai au prochain démarrage.");
+                    log?.Invoke($"[layout] {folder} : « {LogRef.File(src)} » non déplacé (fichier verrouillé ?), nouvel essai au prochain démarrage.");
                     break;
             }
         }

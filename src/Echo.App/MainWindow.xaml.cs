@@ -33,11 +33,30 @@ public partial class MainWindow : Window
             Host.Visibility = WindowState == WindowState.Minimized ? Visibility.Hidden : Visibility.Visible;
     }
 
-    /// <summary>Create (or recreate) the WebView2 — called on first show and on show-from-tray.</summary>
+    /// <summary>Create (or recreate) the WebView2; called on first show and on show-from-tray.</summary>
     public Task EnsureWebViewAsync() => _controller.EnsureAsync();
 
     /// <summary>Dispose the WebView2 while hidden to release its renderer process.</summary>
     public void TeardownWebView() => _controller.Teardown();
+
+    /// <summary>Bring the window back onto a visible monitor when its title strip can no longer
+    /// be reached (screen unplugged since the last time it was shown). A window the user left
+    /// overhanging an edge is not touched.</summary>
+    public void KeepReachable()
+    {
+        if (WindowState != WindowState.Normal) return;
+        if (Native.KeepOnScreen(new System.Windows.Interop.WindowInteropHelper(this).Handle, fully: false))
+            Log.Info("[main] hors de l'écran : replacée dans la zone visible");
+    }
+
+    /// <summary>Ask Windows for the foreground (tray menu, relaunch of Echo).</summary>
+    public void BringToFront()
+    {
+        var hwnd = new System.Windows.Interop.WindowInteropHelper(this).Handle;
+        Native.Raise(hwnd, keepTopmost: false);
+        try { Activate(); } catch { /* best effort */ }
+        Native.Foreground(hwnd);
+    }
 
     private async void OnLoaded(object? sender, RoutedEventArgs e) => await _controller.EnsureAsync();
 

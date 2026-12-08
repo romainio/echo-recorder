@@ -4,13 +4,13 @@ using System.Text.RegularExpressions;
 namespace Echo.Core.Storage;
 
 /// <summary>
-/// THE disposition of a meeting folder, and the only code that knows it.
-/// At the root, what a user opens: "&lt;Titre&gt; - Compte rendu.*" (EN "Minutes"),
-/// "&lt;Titre&gt; - Transcript.txt" (the corrected one), "&lt;Titre&gt; - Résumé.md" (EN "Summary"),
-/// "&lt;Titre&gt; - Audio.mp3", notes.md and Captures\. Everything technical (json sidecars,
+/// THE layout of a meeting folder, and the only code that knows it.
+/// At the root, what a user opens: "&lt;Title&gt; - Compte rendu.*" (EN "Minutes"),
+/// "&lt;Title&gt; - Transcript.txt" (the corrected one), "&lt;Title&gt; - Résumé.md" (EN "Summary"),
+/// "&lt;Title&gt; - Audio.mp3", notes.md and Captures\. Everything technical (json sidecars,
 /// status, tracks, intermediates, raw transcript, logs) lives in the hidden ".echo" sub-folder.
-/// Writes always go to the new place; reads try it first, then the folder root, where sessions
-/// recorded before this layout kept everything until <see cref="SessionLayoutMigration"/> ranges them.
+/// Writes always go to .echo; reads try it first, then the folder root, where sessions
+/// recorded before this layout keep everything until <see cref="SessionLayoutMigration"/> moves them.
 /// </summary>
 public static class SessionLayout
 {
@@ -51,8 +51,9 @@ public static class SessionLayout
         SessionStatus.FileName, Info, "Infos reunion.txt", Emails, Flag, SpeakerMap,
     };
 
-    // mic/system track, sidecar, _16k prep files and _cN upload pieces.
-    private static readonly Regex TrackFileRx = new(@"^(mic|system)((_16k(_trim)?(_c\d+)?)?\.(wav|mp3)|\.json)$",
+    // mic/system track, sidecar, _16k prep files and _cN upload pieces, and the process track
+    // kept aside by an auto-mode fallback (system_prefallback.wav/json).
+    private static readonly Regex TrackFileRx = new(@"^(mic|system)(_prefallback)?((_16k(_trim)?(_c\d+)?)?\.(wav|mp3)|\.json)$",
                                                     RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // ── technical files ──────────────────────────────────────────────────────
@@ -103,7 +104,7 @@ public static class SessionLayout
     }
 
     /// <summary>The folder has (started to) follow this layout. Decides what an English
-    /// "… - Summary.md" is: the short summary here, a compte rendu in a legacy folder.</summary>
+    /// "… - Summary.md" is: the short summary here, the minutes (CR) in a legacy folder.</summary>
     public static bool IsMigrated(string dir) => File.Exists(Tech(dir, MarkerFile));
 
     internal static bool IsLayoutDone(string dir)
@@ -142,14 +143,13 @@ public static class SessionLayout
     /// <summary>A meeting name made safe for a Windows file name (one rule for every visible file).</summary>
     public static string SafeTitle(string? raw)
     {
-        var s = Regex.Replace(raw ?? "", "[<>:\"/\\\\|?*\\x00-\\x1f]", "");
-        s = Regex.Replace(s, @"\s+", " ").Trim();
-        if (s.Length > MaxTitle) s = s[..MaxTitle];
-        return s.TrimEnd(' ', ',', ';', '-', '.');
+        // Cut between text elements, format and C1 characters removed, device names
+        // neutralised (FileNameText).
+        return FileNameText.Clean(raw, MaxTitle, collapseWhitespace: true);
     }
 
-    /// <summary>"&lt;Titre&gt;" prefix of the visible files: meeting.json name, else the name part of
-    /// the folder ("AAAAMMJJ - HHhMM - Name"), else "Reunion".</summary>
+    /// <summary>"&lt;Title&gt;" prefix of the visible files: meeting.json name, else the name part of
+    /// the folder ("yyyyMMdd - HHhMM - Name"), else "Reunion".</summary>
     public static string Title(string dir)
     {
         string? name = null;
@@ -173,7 +173,7 @@ public static class SessionLayout
 
     public static string Visible(string dir, string label, string ext) => Path.Combine(dir, $"{Title(dir)} - {label}{ext}");
 
-    /// <summary>"&lt;dir&gt;\&lt;Titre&gt; - Compte rendu" (EN "Minutes"), without extension, whatever the CR template.</summary>
+    /// <summary>"&lt;dir&gt;\&lt;Title&gt; - Compte rendu" (EN "Minutes"), without extension, whatever the CR template.</summary>
     public static string CrBase(string dir, string? lang) => Path.Combine(dir, $"{Title(dir)} - {CrLabel(lang)}");
     public static string TranscriptPath(string dir) => Visible(dir, "Transcript", ".txt");
     public static string SummaryPath(string dir, string? lang) => Visible(dir, SummaryLabel(lang), ".md");
@@ -221,7 +221,7 @@ public static class SessionLayout
     private static bool HasLabel(string file, params string[] labels)
         => SplitVisible(Path.GetFileName(file)) is { } v && labels.Contains(v.Label);
 
-    /// <summary>A compte rendu in any language or template: "Compte rendu", "Minutes", and the
+    /// <summary>Minutes (CR) in any language or template: "Compte rendu", "Minutes", and the
     /// legacy "Summary" CR (a "Summary.md" is the short summary once the folder is migrated).</summary>
     public static bool IsCr(string fileName, bool migrated)
     {
@@ -244,7 +244,7 @@ public static class SessionLayout
     public static bool HasCr(string dir) => CrFiles(dir).Count > 0;
 
     /// <summary>The transcript to read (corrected when there is one): the newest of the legacy
-    /// "Processed Transcript" and "&lt;Titre&gt; - Transcript.txt", else any "… - Transcript.txt",
+    /// "Processed Transcript" and "&lt;Title&gt; - Transcript.txt", else any "… - Transcript.txt",
     /// else an imported "Teams Transcript", else the raw one in .echo.</summary>
     public static string? FindTranscript(string dir)
     {
@@ -271,7 +271,7 @@ public static class SessionLayout
         return Exists(dir, LegacySummary) ? Find(dir, LegacySummary) : null;
     }
 
-    /// <summary>The listening mixdown: "&lt;Titre&gt; - Audio.mp3", else the largest "… - Audio.mp3"
+    /// <summary>The listening mixdown: "&lt;Title&gt; - Audio.mp3", else the largest "… - Audio.mp3"
     /// (empty files ignored).</summary>
     public static string? FindAudio(string dir)
     {
@@ -315,7 +315,7 @@ public static class SessionLayout
             var r = TryMove(f, dst);
             if (r == MoveResult.Moved) n++;
             else if (r != MoveResult.Same)
-                log?.Invoke($"[layout] {Path.GetFileName(dir)} : « {name} » non renommé ({(r == MoveResult.Collision ? "la cible existe déjà" : "fichier verrouillé")}).");
+                log?.Invoke($"[layout] {LogRef.Session(dir)} : « {LogRef.File(name)} » non renommé ({(r == MoveResult.Collision ? "la cible existe déjà" : "fichier verrouillé")}).");
         }
         return n;
     }

@@ -13,7 +13,6 @@ namespace Echo.Audio;
 /// ("endpoint" default, "process", "auto") comes from settings. A 2 s watchdog
 /// supervises both tracks, restarts dead ones, reopens a track that could not be
 /// opened at start, raises <see cref="TrackFailed"/> and refreshes <see cref="HealthCode"/>.
-/// See docs/contract/audio.md.
 /// </summary>
 public sealed class AudioCaptureService : IAudioCaptureService
 {
@@ -73,8 +72,8 @@ public sealed class AudioCaptureService : IAudioCaptureService
         _clock = clock;
         _physical = physical;
         _stopping = false;
-        // Diagnostic: the effective capture mode at record time (2026-07-17: process-loopback
-        // ran although settings said "endpoint"). Goes to echo.log, not a toast.
+        // Diagnostic: the effective capture mode at record time, so a mismatch with the
+        // settings is visible. Goes to echo.log, not a toast.
         EmitEvent($"[Echo.Audio] capture mode = {_captureMode}, physical = {physical}");
 
         _mic = OpenMicResilient(quiet: false, out var micError);
@@ -246,12 +245,11 @@ public sealed class AudioCaptureService : IAudioCaptureService
                 catch { /* alert failures must not stop supervision */ }
             }
 
-            // NOTE: deliberately NO "mic inaudible" alert. The user often attends a
-            // whole meeting without speaking, so a voice-based toast is pure noise
-            // (explicit user request 2026-07-13). The REAL failure seen live — a mic
-            // delivering ZERO FRAMES (stuck device) — is frame-based, not RMS-based,
+            // Deliberately no "mic inaudible" alert: the user often attends a whole
+            // meeting without speaking, so a voice-based toast is pure noise. The real
+            // mic failure, a device delivering zero frames, is frame-based, not RMS-based,
             // and is handled silently by the never-data restart in the track watchdog
-            // (a merely-quiet mic still delivers its noise floor, so it never trips).
+            // (a merely quiet mic still delivers its noise floor, so it never trips).
             // The no_mic health code below is frame-based too.
             try
             {

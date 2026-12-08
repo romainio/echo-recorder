@@ -20,7 +20,7 @@ internal readonly record struct RectD(double L, double T, double R, double B)
 
 /// <summary>
 /// Stateless, selector-independent UIA primitives. Every property read is wrapped
-/// (the Python <c>_safe</c> pattern) because WebView2 elements go stale mid-walk and
+/// because WebView2 elements go stale mid-walk and
 /// throw <c>ElementNotAvailableException</c>/<c>COMException</c> on any access.
 /// </summary>
 internal static class Uia
@@ -77,11 +77,9 @@ internal static class Uia
 
     /// <summary>
     /// Safe children fetch (empty on failure) via the injected <see cref="ITreeWalker"/>.
-    /// The walker MUST be the RAW-view walker by default: Python's <c>uiautomation</c> lib
-    /// sets <c>ViewWalker = IUIAutomation.RawViewWalker</c> (its ControlViewWalker line is
-    /// commented out in the lib source). Walking the ControlView instead gives a pruned
-    /// Chromium tree — participant tiles come back childless and speakers/roster are EMPTY
-    /// (observed live on a real meeting, 2026-07-13). See TeamsSelectors.TreeView.
+    /// The walker MUST be the RAW-view walker by default: walking the ControlView gives a
+    /// pruned Chromium tree, where participant tiles come back childless and speakers/roster
+    /// are EMPTY. See TeamsSelectors.TreeView.
     /// </summary>
     public static AutomationElement[] Children(AutomationElement e, ITreeWalker walker)
     {
@@ -97,7 +95,7 @@ internal static class Uia
                 catch { break; } // element went stale mid-walk
             }
         }
-        catch { /* stale/removed element — return what we have */ }
+        catch { /* stale/removed element: return what we have */ }
         return list.ToArray();
     }
 
@@ -110,10 +108,10 @@ internal static class Uia
     }
 
     /// <summary>
-    /// True when <paramref name="immediateParent"/> — or any of its control-view ancestors up to
-    /// <paramref name="maxLevels"/> total — has a ClassName containing one of <paramref name="hints"/>.
-    /// Python matches only the immediate parent; we climb a few levels because the control-view
-    /// parent of a name TextControl is sometimes an inner wrapper (audit F1 resilience).
+    /// True when <paramref name="immediateParent"/>, or any of its control-view ancestors up to
+    /// <paramref name="maxLevels"/> total, has a ClassName containing one of <paramref name="hints"/>.
+    /// It climbs a few levels, not only the immediate parent, because the control-view parent
+    /// of a name TextControl is sometimes an inner wrapper.
     /// </summary>
     public static bool AncestorClassMatches(AutomationElement? immediateParent, ITreeWalker walker,
         IReadOnlyList<string> hints, int maxLevels)
@@ -131,7 +129,7 @@ internal static class Uia
 
     /// <summary>
     /// Iterative depth-bounded, node-capped DFS over the <b>control view</b>. Yields each element
-    /// with its depth and its (control-view) parent — the parent is tracked during the walk, so
+    /// with its depth and its (control-view) parent. The parent is tracked during the walk, so
     /// the cheap immediate-parent read needs no extra COM call. Children are pushed last-first so
     /// pop order is natural document order.
     /// </summary>

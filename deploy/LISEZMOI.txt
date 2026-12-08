@@ -6,7 +6,10 @@ et rédige un compte rendu prêt à envoyer, sans robot dans la réunion.
 
 Le dossier Echo partagé contient :
   - Installation\ : l'installeur Echo-Setup.exe et ce fichier
-  - MAJ\          : la version courante (archive et version.json)
+
+Pour vérifier qu'un Echo-Setup.exe est bien celui publié : son empreinte SHA-256
+(PowerShell : Get-FileHash Echo-Setup.exe) doit être celle indiquée dans les notes
+de la release, sur https://github.com/romainio/echo-recorder/releases.
 
 INSTALLATION (une seule fois, ~1 minute, sans droits admin)
 -----------------------------------------------------------
@@ -33,6 +36,9 @@ GitHub (github.com/romainio/echo-recorder) et vous propose la
 nouvelle version quand il y en a une (Paramètres → « Vérifier maintenant » pour
 forcer). En cas de souci après une mise à jour : Paramètres → « Version
 précédente » restaure l'ancienne installation.
+Chaque mise à jour est vérifiée avant installation : empreinte SHA-256 du paquet
+et, dès que la clé de signature des versions est en place, signature de
+l'auteur d'Echo. Une mise à jour qui ne passe pas ces contrôles est refusée.
 
 PRÉREQUIS
 ---------

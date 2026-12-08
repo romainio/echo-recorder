@@ -8,8 +8,8 @@ public sealed class LexEntry
 }
 
 /// <summary>
-/// Faithful C# port of the Python <c>lexicon.py</c> parser shared by the two
-/// lexicon files (<c>context_bias.txt</c> and <c>lexicon_default.txt</c>).
+/// Parser shared by the two lexicon files (<c>context_bias.txt</c> and
+/// <c>lexicon_default.txt</c>).
 ///
 /// Extended format (backward-compatible with "one term per line"):
 ///   - blank / <c>#</c> line          -> ignored

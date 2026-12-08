@@ -4,8 +4,7 @@ namespace Echo.Audio.Internal;
 
 /// <summary>
 /// Common surface of a single recorded track (mic / endpoint-loopback /
-/// process-loopback), mirroring the Python TrackRecorder API consumed by the
-/// watchdog and the sidecar writer.
+/// process-loopback), consumed by the watchdog and the sidecar writer.
 /// </summary>
 internal abstract class TrackRecorderBase : ITrack
 {
@@ -30,7 +29,7 @@ internal abstract class TrackRecorderBase : ITrack
     public string DeviceName { get; protected set; } = "";
     public int DeviceIndex { get; protected set; } = -1;
 
-    // t0 (first frame) — the alignment anchor. Null until first frame received.
+    // t0 (first frame): the alignment anchor. Null until first frame received.
     public T0? T0Stamp { get; protected set; }
     public long FramesWritten { get; protected set; }
     public double LastLevel { get; protected set; }       // peak 0..1 (vumeter)

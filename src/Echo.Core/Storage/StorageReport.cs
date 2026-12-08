@@ -3,7 +3,7 @@ namespace Echo.Core.Storage;
 /// <summary>
 /// What the recordings folder actually weighs, broken down the way a user thinks about it:
 /// the raw tracks (the heavy, disposable part), the per-track MP3 archives, the mixdown kept
-/// for listening, and everything else (transcripts, CR, notes, screenshots — negligible).
+/// for listening, and everything else (transcripts, CR, notes, screenshots: negligible).
 /// Feeds the Storage page so the decision to clean up is made on figures rather than on a
 /// vague feeling that "AppData is getting big".
 /// </summary>
@@ -66,7 +66,7 @@ public static class StorageReport
                           sessions, untranscribed, untrBytes, heaviest);
     }
 
-    /// <summary>"mic.wav"/"system.wav" and their _16k prep leftovers — everything that the
+    /// <summary>"mic.wav"/"system.wav" and their _16k prep leftovers: everything that the
     /// retention rules may reclaim, as opposed to the mixdown kept for listening.</summary>
     private static bool IsTrack(string name, string ext)
     {

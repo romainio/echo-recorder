@@ -6,8 +6,6 @@ namespace Echo.Ai;
 
 /// <summary>
 /// Domain vocabulary for Voxtral biasing + deterministic canonicalisation.
-/// Faithful port of the relevant bits of <c>transcribe.load_context_bias</c>,
-/// <c>postprocess.apply_variant_corrections</c> and the <c>lexicon</c> module.
 ///
 /// Two lexicon sources, merged MISSION-first (highest priority):
 ///  - <c>context_bias.txt</c> : LOCAL, per-installation, user-supplied. Its
@@ -17,7 +15,7 @@ namespace Echo.Ai;
 /// </summary>
 public sealed class Vocabulary : IVocabulary
 {
-    /// <summary>API off-switch env var (parity with Python VOXRA_CONTEXT_BIAS=0).</summary>
+    /// <summary>Off-switch env var: <c>VOXRA_CONTEXT_BIAS=0</c> disables the context bias.</summary>
     public const string EnvOffSwitch = "VOXRA_CONTEXT_BIAS";
     /// <summary>Optional override for the local mission/client bias file path.</summary>
     public const string EnvMissionFile = "ECHO_CONTEXT_BIAS_FILE";
@@ -66,13 +64,13 @@ public sealed class Vocabulary : IVocabulary
     }
 
     /// <summary>
-    /// Resolve the LOCAL mission/client bias file (audit finding #7). Priority:
+    /// Resolve the LOCAL mission/client bias file. Priority:
     /// <list type="number">
     ///   <item><see cref="EnvMissionFile"/> env var (explicit override);</item>
-    ///   <item><c>%APPDATA%\Echo\context_bias.txt</c> when it exists — the natural
-    ///   home for a Python migrant's per-mission jargon, alongside settings.json;</item>
-    ///   <item><c>context_bias.txt</c> next to the assembly (backward-compatible fallback,
-    ///   also the path used when nothing is present so behaviour is unchanged).</item>
+    ///   <item><c>%APPDATA%\Echo\context_bias.txt</c> when it exists, alongside
+    ///   settings.json;</item>
+    ///   <item><c>context_bias.txt</c> next to the assembly (fallback, also the path used
+    ///   when no file is present).</item>
     /// </list>
     /// Its CONTENTS are never embedded/redistributed; only the path is ever read.
     /// </summary>
@@ -194,8 +192,8 @@ public sealed class Vocabulary : IVocabulary
     {
         if (string.IsNullOrEmpty(text)) return text;
         var result = text;
-        // Literal replacement (MatchEvaluator) mirrors Python's rx.sub(lambda: canonical):
-        // a canonical containing '$' must NOT be treated as a substitution reference.
+        // Literal replacement (MatchEvaluator): a canonical containing '$' must NOT be
+        // treated as a substitution reference.
         foreach (var (rx, canonical) in Patterns())
             result = rx.Replace(result, _ => canonical);
         return result;
@@ -207,8 +205,7 @@ public sealed class Vocabulary : IVocabulary
     /// <summary>
     /// Deterministic pass over many segments: replace each known variant by its
     /// canonical form, returning the corrected texts AND a per-term journal (one
-    /// entry per term actually replaced in a segment). Faithful port of
-    /// <c>postprocess.apply_variant_corrections</c>.
+    /// entry per term actually replaced in a segment).
     /// </summary>
     public (List<string> Corrected, List<DetCorrection> Journal) ApplyVariantCorrections(IReadOnlyList<string> segments)
     {
@@ -255,7 +252,7 @@ public sealed class Vocabulary : IVocabulary
         if (!string.IsNullOrWhiteSpace(missionHint)) raw.Add(missionHint!);
         raw.AddRange(sessionMission);                       // per-mission client layer (highest client priority)
         raw.AddRange(mission);                              // global client layer (all missions)
-        raw.AddRange(attendees ?? Array.Empty<string>());
+        raw.AddRange(PromptData.CleanNames(attendees));
         raw.AddRange(generic);                              // shipped system layer
 
         return Normalize(raw);
@@ -281,8 +278,8 @@ public sealed class Vocabulary : IVocabulary
     /// <summary>
     /// Bias for one SESSION: the per-mission terms (session-scoped instance), then the meeting's
     /// participants, then the caller-supplied base list. The SessionManager pre-builds a base
-    /// bias without any name, so the roster used to never reach the engine; names are now
-    /// layered here whatever the caller passed. Same normalisation (dedup, cap 100); at most
+    /// bias without any names, so names are layered here whatever the caller passed. Same
+    /// normalisation (dedup, cap 100); at most
     /// <paramref name="maxAttendees"/> names so a 150-person town hall does not evict the jargon.
     /// </summary>
     public IReadOnlyList<string> LayerSessionBias(IReadOnlyList<string> baseBias, IReadOnlyList<string>? attendees, int maxAttendees = 40)
@@ -291,8 +288,9 @@ public sealed class Vocabulary : IVocabulary
         var missionTerms = _sessionMissionPath is null
             ? (IReadOnlyList<string>)Array.Empty<string>()
             : Lexicon.BiasTerms(Lexicon.LoadEntries(new[] { _sessionMissionPath }));
-        var names = (attendees ?? Array.Empty<string>())
-            .Where(a => !string.IsNullOrWhiteSpace(a)).Take(maxAttendees);
+        // Display names are cleaned (control / invisible characters, angle brackets) and capped
+        // before they reach an engine that reads the bias as prompt text (Gemini, Whisper).
+        var names = PromptData.CleanNames(attendees).Take(maxAttendees);
         return Normalize(missionTerms.Concat(names).Concat(baseBias ?? (IReadOnlyList<string>)Array.Empty<string>()));
     }
 

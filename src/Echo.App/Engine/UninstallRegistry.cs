@@ -7,7 +7,7 @@ namespace Echo.App.Engine;
 /// <summary>
 /// Registers Echo in the per-user "Installed apps" list
 /// (<c>HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\Echo</c>) so a colleague
-/// sees it in Windows Settings → Apps and can remove it cleanly — no admin. ONLY the
+/// sees it in Windows Settings → Apps and can remove it cleanly, without admin rights. ONLY the
 /// installed copy (under <c>%LOCALAPPDATA%\Programs</c>) registers; the dev build running
 /// from the repo <c>bin\</c> never does. Called on every startup so the displayed version
 /// tracks silent auto-updates (the updater replaces files but not the registry). The
@@ -47,7 +47,7 @@ public static class UninstallRegistry
             key.SetValue("NoRepair", 1, RegistryValueKind.DWord);
             try { key.SetValue("EstimatedSize", DirSizeKb(baseDir), RegistryValueKind.DWord); } catch { /* size is optional */ }
         }
-        catch { /* registration is best-effort — never break startup */ }
+        catch { /* registration is best-effort: never break startup */ }
     }
 
     private static int DirSizeKb(string dir)

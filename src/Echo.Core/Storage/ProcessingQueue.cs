@@ -5,10 +5,10 @@ using System.Text.Json.Serialization;
 namespace Echo.Core.Storage;
 
 /// <summary>
-/// Persistent deferred-retry queue for post-meeting processing. A transient API failure
-/// (429 rate limit, 5xx, network) used to be a terminal error after ~2 minutes of retries,
-/// leaving the meeting without a transcript until the user clicked "Relancer". Now the
-/// session is parked here and re-run later in the background: 10 min, then 30, then 60.
+/// Persistent deferred-retry queue for post-meeting processing. After a transient API failure
+/// (429 rate limit, 5xx, network) outlasts the in-call retries, the session is parked here
+/// and re-run later in the background: 10 min, then 30, then 60, so the meeting does not
+/// stay without a transcript until the user retries by hand.
 /// The queue survives restarts (pending.json) so an app relaunch does not lose the retry.
 /// The session shows the "waiting" badge while parked (.echo_status "waiting").
 /// </summary>
@@ -32,12 +32,30 @@ public sealed class ProcessingQueue
     private readonly object _lock = new();
     private readonly List<Item> _items = new();
     private readonly Action<string> _log;
+    private readonly Func<string?>? _recordingsRoot;
 
-    public ProcessingQueue(string file, Action<string> log)
+    /// <param name="recordingsRoot">When given, only folders strictly under it are reloaded from
+    /// the file: an edited pending.json must not send another folder to processing.</param>
+    public ProcessingQueue(string file, Action<string> log, Func<string?>? recordingsRoot = null)
     {
         _file = file;
         _log = log;
+        _recordingsRoot = recordingsRoot;
         Load();
+    }
+
+    private bool UnderRecordings(string dir)
+    {
+        if (_recordingsRoot is null) return true;
+        try
+        {
+            var root = _recordingsRoot();
+            if (string.IsNullOrWhiteSpace(root)) return false;
+            var r = Path.GetFullPath(root).TrimEnd('\\', '/') + Path.DirectorySeparatorChar;
+            var d = Path.GetFullPath(dir).TrimEnd('\\', '/');
+            return d.Length > r.Length && d.StartsWith(r, StringComparison.OrdinalIgnoreCase);
+        }
+        catch { return false; }
     }
 
     public int Count { get { lock (_lock) return _items.Count; } }
@@ -64,7 +82,7 @@ public sealed class ProcessingQueue
             {
                 if (it is not null) _items.Remove(it);
                 SaveLocked();
-                _log($"[queue] {Path.GetFileName(dir)}: attempt budget exhausted ({attempts - 1}), dropped.");
+                _log($"[queue] {LogRef.Session(dir)}: attempt budget exhausted ({attempts - 1}), dropped.");
                 return null;
             }
             int delay = DelaysMinutes[attempts - 1];
@@ -75,7 +93,7 @@ public sealed class ProcessingQueue
             it.NextAtEpoch = t.AddMinutes(delay).ToUnixTimeSeconds();
             it.Reason = reason;
             SaveLocked();
-            _log($"[queue] {Path.GetFileName(dir)}: retry {attempts}/{DelaysMinutes.Length} in {delay} min ({reason}).");
+            _log($"[queue] {LogRef.Session(dir)}: retry {attempts}/{DelaysMinutes.Length} in {delay} min ({reason}).");
             return delay;
         }
     }
@@ -97,7 +115,7 @@ public sealed class ProcessingQueue
             it.NextAtEpoch = t.ToUnixTimeSeconds();
             it.Reason = reason;
             SaveLocked();
-            _log($"[queue] {Path.GetFileName(dir)}: queued for the next pass ({reason}).");
+            _log($"[queue] {LogRef.Session(dir)}: queued for the next pass ({reason}).");
         }
     }
 
@@ -141,7 +159,7 @@ public sealed class ProcessingQueue
                 if (ct.IsCancellationRequested) break;
                 if (!Directory.Exists(it.Dir)) { Clear(it.Dir); continue; }
                 try { await run(it); }
-                catch (Exception ex) { _log($"[queue] run failed for {Path.GetFileName(it.Dir)}: {ex.Message}"); }
+                catch (Exception ex) { _log($"[queue] run failed for {LogRef.Session(it.Dir)}: {ex.GetType().Name}"); }   // no message: it may carry an API error body
             }
         }
     }
@@ -158,7 +176,10 @@ public sealed class ProcessingQueue
             lock (_lock)
             {
                 _items.Clear();
-                _items.AddRange(items.Where(i => !string.IsNullOrWhiteSpace(i.Dir) && Directory.Exists(i.Dir)));
+                var kept = items.Where(i => !string.IsNullOrWhiteSpace(i.Dir) && Directory.Exists(i.Dir)).ToList();
+                int outside = kept.RemoveAll(i => !UnderRecordings(i.Dir));
+                if (outside > 0) _log($"[queue] {outside} entry(ies) outside the recordings folder ignored.");
+                _items.AddRange(kept);
             }
             if (_items.Count > 0) _log($"[queue] {_items.Count} deferred session(s) reloaded.");
         }

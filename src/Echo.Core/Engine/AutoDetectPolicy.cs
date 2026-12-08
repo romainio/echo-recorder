@@ -9,22 +9,23 @@ public enum AutoDetectAction { None, OfferStart, AutoStop }
 /// <param name="Physical">The running capture is an in-person (mic-only) meeting.</param>
 /// <param name="SessionDir">Folder of the running capture (identifies THIS recording).</param>
 /// <param name="GraceTicks">Polls without a call before the call counts as ended (≥ 1).</param>
+/// <param name="Undecided">The Teams read failed (UI Automation error or timeout): this poll
+/// says nothing. It neither counts as an absence nor resets the absences already counted.</param>
 public readonly record struct AutoDetectTick(
-    bool InMeeting, bool AutoDetect, bool Recording, bool Physical, string? SessionDir, int GraceTicks);
+    bool InMeeting, bool AutoDetect, bool Recording, bool Physical, string? SessionDir, int GraceTicks,
+    bool Undecided = false);
 
 /// <summary>
-/// Pure decision core of the Teams auto-detect / auto-stop loop (port of the Python
-/// <c>meeting_monitor</c>, with its <c>was_in</c> rising edge and its
-/// <c>rec.recording and not rec.physical</c> guard, both lost in the first .NET port):
+/// Pure decision core of the Teams auto-detect / auto-stop loop:
 /// <list type="bullet">
 /// <item>the start is OFFERED only on the rising edge of a call (not in a call → in a call),
 ///   once per call, and only when auto_detect is on;</item>
 /// <item>a manual start or stop during a call marks that call as handled: no offer comes
-///   back for it (a Stop in the middle of a call used to re-trigger "Démarrer ?" 5 s later,
-///   and auto_record restarted the capture);</item>
+///   back for it (otherwise a Stop in the middle of a call would bring the start offer back
+///   at the next poll, and auto_record would restart the capture);</item>
 /// <item>the AUTO-STOP fires only after the grace period, only for a non-physical session,
-///   and only if a Teams call was actually seen in progress during THIS recording: an
-///   in-person meeting, or a manual recording with no Teams call, used to be cut after 45 s;</item>
+///   and only if a Teams call was actually seen in progress during THIS recording, so an
+///   in-person meeting, or a manual recording with no Teams call, is never cut;</item>
 /// <item>a detection that blinks off for less than the grace period changes nothing.</item>
 /// </list>
 /// Not thread-safe by itself: the owner serialises <see cref="Step"/> and the Mark* calls.
@@ -42,6 +43,9 @@ public sealed class AutoDetectPolicy
 
     public AutoDetectAction Step(AutoDetectTick k)
     {
+        // A failed read is not "no call": otherwise a spell of UIA errors as long as the grace
+        // period would stop a live recording.
+        if (k.Undecided && !k.InMeeting) return AutoDetectAction.None;
         if (k.InMeeting)
         {
             Missed = 0;

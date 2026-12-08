@@ -1,8 +1,7 @@
-/* Echo, fenêtre principale (ui/index.html). Chargé en file:// à côté de la page. */
 /* ============================================================
-   ECHO, fenêtre principale (design = maquette echo-redesign)
-   Fond blanc, bleu nuit, glass. Motion : Emil Kowalski
-   (ease-out custom, scale au press, <300 ms, transform/opacity).
+   ECHO, main window (ui/index.html)
+   White background, navy, glass. Motion: custom ease-out,
+   scale on press, under 300 ms, transform/opacity only.
    ============================================================ */
 :root {
   --bg-app:#ffffff; --bg-canvas:#f6f8fb; --bg-sunken:#eef2f7;
@@ -50,7 +49,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 ::selection{background:rgba(30,90,168,.18)}
 .win{height:100vh;width:100vw;display:flex;flex-direction:column;background:var(--bg-app);overflow:hidden;position:relative}
 
-/* ---------- barre de titre ---------- */
+/* ---------- title bar ---------- */
 .titlebar{height:52px;flex:none;display:grid;grid-template-columns:var(--sidebar-w) 1fr auto;align-items:center;border-bottom:1px solid var(--line);background:var(--glass);backdrop-filter:blur(20px);-webkit-backdrop-filter:blur(20px)}
 .tb-brand{display:flex;align-items:center;gap:10px;padding:0 16px;height:100%;border-right:1px solid var(--line)}
 .logo{width:30px;height:30px;border-radius:9px;background:linear-gradient(150deg,var(--navy),var(--accent));display:grid;place-items:center;box-shadow:var(--glass-inset),0 4px 12px -4px rgba(13,42,89,.5);flex:none}
@@ -67,7 +66,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .search input{border:0;background:transparent;outline:0;font:inherit;color:var(--ink);width:100%;-webkit-user-select:text;user-select:text}
 .search input::placeholder{color:var(--ink-faint)}
 .search kbd{font-family:var(--font-m);font-size:10.5px;color:var(--ink-faint);border:1px solid var(--line-strong);border-radius:5px;padding:1px 5px;flex:none}
-/* recherche globale (accueil) : pleine largeur, au-dessus des réunions récentes */
+/* global search (home page): full width, above the recent meetings */
 .gsearch{display:flex;align-items:center;gap:9px;height:42px;padding:0 14px;margin:2px 0 18px;border-radius:12px;background:var(--bg-card,var(--bg-sunken));border:1px solid var(--line);color:var(--ink-faint);box-shadow:0 1px 2px rgba(13,47,75,.04);transition:border-color .16s var(--eo)}
 .gsearch:focus-within{border-color:var(--accent);color:var(--ink)}
 .gsearch svg{width:16px;height:16px;flex:none}
@@ -78,17 +77,17 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .gs-snip{color:var(--ink-soft);font-size:12.5px;margin-top:5px;line-height:1.45;overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical}
 .gs-snip mark{background:color-mix(in srgb, var(--accent) 22%, transparent);color:inherit;border-radius:3px;padding:0 2px}
 .gs-kind{display:inline-block;font-size:10.5px;font-weight:600;text-transform:uppercase;letter-spacing:.4px;color:var(--accent);background:var(--accent-soft,color-mix(in srgb, var(--accent) 12%, transparent));border-radius:5px;padding:1px 6px;margin-right:7px;vertical-align:1px}
-/* pastille « CR manquant » cliquable sur les listes */
+/* clickable "Minutes missing" badge in the lists */
 .chip-warn{border:0;cursor:pointer;font:inherit;font-size:11.5px;font-weight:600;color:#8a5300;background:#ffe9c7;border-radius:999px;padding:3px 10px;white-space:nowrap;transition:filter .14s var(--eo)}
 .chip-warn:hover{filter:brightness(.96)}
 [data-theme="dark"] .chip-warn{color:#ffd28a;background:rgba(255,166,0,.16)}
-/* indicateur API (barre latérale) */
+/* API indicator (sidebar) */
 .api-ind{display:flex;align-items:center;gap:6px;font-size:11.5px;color:var(--ink-faint);padding:5px 10px;margin:0 2px 6px;border-radius:8px;width:fit-content}
 .api-ind .dot{width:7px;height:7px;border-radius:50%;background:#2eae60;flex:none}
 .api-ind.ok{opacity:.85}
 .api-ind.err{cursor:pointer;color:#fff;background:#d64545;border:0;font-weight:600}
 .api-ind.err:hover{filter:brightness(1.06)}
-/* ligne titre + actions de la vue réunion */
+/* title row + actions of the meeting view */
 .dt-line{display:flex;align-items:center;gap:6px;min-width:0;flex-wrap:wrap}
 .dt-line h1{flex:0 1 auto}
 .dt-line .icon-btn{flex:none;width:30px;height:30px}
@@ -100,7 +99,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .win-controls .icon-btn{width:30px;height:30px;border-radius:8px}
 .win-controls .close:hover{background:var(--rec);color:#fff}
 
-/* ---------- coque ---------- */
+/* ---------- shell ---------- */
 .shell{flex:1;display:flex;min-height:0}
 .sidebar{width:var(--sidebar-w);flex:none;border-right:1px solid var(--line);display:flex;flex-direction:column;padding:14px 12px 12px;overflow-y:auto;background:linear-gradient(180deg,rgba(246,248,251,.5),rgba(246,248,251,0))}
 :root[data-theme="dark"] .sidebar{background:none}
@@ -145,7 +144,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .user-row svg.gear{width:16px;height:16px;color:var(--ink-faint);flex:none;transition:transform .3s var(--eo),color .15s}
 .user-row:hover svg.gear{color:var(--accent);transform:rotate(40deg)}
 
-/* ---------- zone principale ---------- */
+/* ---------- main area ---------- */
 .main{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--bg-canvas)}
 .viewport{flex:1;overflow-y:auto;overflow-x:hidden}
 .viewport::-webkit-scrollbar{width:10px}
@@ -163,7 +162,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .page-head h1{font-family:var(--font-d);font-size:26px;font-weight:700;letter-spacing:-.6px;margin:0 0 4px;text-wrap:balance}
 .page-head p{margin:0;color:var(--ink-soft)}
 
-/* bannière enregistrement */
+/* recording banner */
 .rec-banner{display:none;align-items:center;gap:12px;padding:12px 16px;border-radius:var(--r-md);background:linear-gradient(160deg,var(--navy),var(--navy-700));color:#fff;margin-bottom:20px;box-shadow:var(--glass-inset),var(--sh-md);flex-wrap:wrap}
 .rec-banner.on{display:flex}
 .rec-banner .pulse{width:11px;height:11px;border-radius:50%;background:var(--rec);flex:none;animation:blink 1.3s var(--ed) infinite}
@@ -189,7 +188,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .section-title a{font-size:12.5px;color:var(--accent);text-decoration:none;font-weight:500;cursor:pointer}
 .section-title a:hover{text-decoration:underline}
 
-/* cartes réunion */
+/* meeting cards */
 .meet-list{display:flex;flex-direction:column;gap:10px}
 .meet-card{display:grid;grid-template-columns:44px 1fr auto;gap:14px;align-items:center;padding:14px 16px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--bg-app);box-shadow:var(--sh-sm);cursor:pointer;transition:transform .2s var(--eo),box-shadow .2s var(--eo),border-color .2s var(--eo)}
 @media (hover:hover) and (pointer:fine){ .meet-card:hover{transform:translateY(-2px);box-shadow:var(--sh-md);border-color:var(--line-strong)} }
@@ -219,7 +218,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .empty{padding:28px 22px;text-align:center;color:var(--ink-faint);font-size:13px;line-height:1.6}
 .empty svg{width:30px;height:30px;opacity:.45;margin-bottom:8px}
 
-/* ---------- détail réunion ---------- */
+/* ---------- meeting detail ---------- */
 .detail-head{display:flex;align-items:flex-start;gap:16px;margin-bottom:18px}
 .back-btn{width:36px;height:36px;flex:none;margin-top:2px;border:1px solid var(--line-strong);border-radius:10px;background:var(--bg-app);display:grid;place-items:center;cursor:pointer;color:var(--ink-soft);transition:background .15s var(--eo),transform .14s var(--eo)}
 .back-btn svg{width:16px;height:16px}
@@ -266,7 +265,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .panel{display:none;padding:22px 2px}
 .panel.active{display:block;animation:vin .22s var(--eo) both}
 
-/* transcription */
+/* transcript */
 .transcript-tools{display:flex;align-items:center;gap:10px;margin-bottom:14px;padding:9px 12px;border-radius:10px;background:var(--bg-app);border:1px solid var(--line);font-size:12.5px;color:var(--ink-soft);flex-wrap:wrap}
 .transcript-tools b{color:var(--ink)}
 .transcript-tools .tsearch{display:flex;align-items:center;gap:7px;height:30px;padding:0 10px;border-radius:8px;background:var(--bg-sunken);border:1px solid transparent;color:var(--ink-faint);min-width:150px;flex:1;max-width:240px;transition:border-color .15s var(--eo)}
@@ -291,7 +290,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .tline-play:hover{background:var(--accent);color:#fff}
 .tline-play.playing{opacity:1;background:var(--accent);color:#fff}
 .tline-play svg{width:13px;height:13px}
-/* lecteur de piste complète (onglet transcription) */
+/* full-track player (transcript tab) */
 .tr-player{display:flex;align-items:center;gap:12px;margin:10px 0 14px;padding:8px 12px;border:1px solid var(--line);border-radius:12px;background:var(--bg-card,var(--bg-sunken))}
 .tr-player audio{flex:1;min-width:0;height:36px}
 .tr-player-hint{flex:none;color:var(--ink-faint);font-size:11.5px;max-width:220px;line-height:1.35}
@@ -302,7 +301,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .cap-note svg{width:14px;height:14px}
 .transcript-raw{white-space:pre-wrap;font-size:13.5px;color:var(--ink-soft);line-height:1.7;-webkit-user-select:text;user-select:text}
 
-/* résumé / rendu markdown */
+/* summary / markdown rendering */
 .rich{-webkit-user-select:text;user-select:text}
 .rich h3{font-family:var(--font-d);font-size:16px;font-weight:700;margin:20px 0 10px;letter-spacing:-.3px}
 .rich h3:first-child{margin-top:0}
@@ -319,7 +318,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .callout{display:flex;gap:12px;padding:13px 15px;border-radius:var(--r-md);background:var(--accent-soft);border:1px solid rgba(30,90,168,.16);margin:0 0 16px;font-size:13px;color:var(--ink-soft)}
 .callout svg{width:18px;height:18px;color:var(--accent);flex:none}
 
-/* compte rendu */
+/* minutes */
 .tpl-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:14px 0 16px}
 .tpl{display:flex;gap:12px;align-items:flex-start;padding:14px;border:1.5px solid var(--line);border-radius:var(--r-md);background:var(--bg-app);cursor:pointer;transition:border-color .16s var(--eo),background .16s,transform .14s var(--eo)}
 .tpl:hover{border-color:var(--accent)}
@@ -374,7 +373,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .notes-editor{width:100%;min-height:240px;border:1px solid var(--line-strong);border-radius:var(--r-md);background:var(--bg-app);color:var(--ink);font-family:var(--font-m);font-size:13px;line-height:1.6;padding:14px;outline:none;resize:vertical;-webkit-user-select:text;user-select:text;transition:border-color .15s}
 .notes-editor:focus{border-color:var(--accent)}
 
-/* ---------- paramètres ---------- */
+/* ---------- settings ---------- */
 .settings-layout{display:grid;grid-template-columns:190px 1fr;gap:26px}
 .set-nav{display:flex;flex-direction:column;gap:2px;position:sticky;top:0;align-self:start}
 .set-nav button{display:flex;align-items:center;gap:10px;text-align:left;border:0;background:transparent;cursor:pointer;width:100%;padding:8px 11px;border-radius:9px;font:inherit;font-size:13px;color:var(--ink-soft);font-weight:500;transition:background .15s var(--eo),color .15s}
@@ -408,9 +407,9 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .model-free{font-size:11px;font-weight:600;letter-spacing:.02em;color:var(--ok);border:1px solid var(--ok);border-radius:4px;padding:1px 6px;line-height:16px}
 /* "Show model details" off: the per-task model rows are hidden (still filled by loadModelLists) */
 .models-hidden .set-item:has(.model-pick){display:none}
-/* provider summary shown in the Transcription / Compte rendu cards */
+/* provider summary shown in the Transcription / Minutes cards */
 .prov-sum{font-weight:600;color:var(--ink)}
-/* "✓ enregistré" flash next to a control that just persisted a setting */
+/* "✓ saved" flash next to a control that just persisted a setting */
 .saved-tag{font-size:12px;color:var(--ok);margin-left:10px;opacity:0;transition:opacity .25s;white-space:nowrap}
 /* storage page */
 .stock-use{width:100%;font-size:13px}
@@ -456,7 +455,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .integ .iinfo{flex:1;min-width:0}
 .integ .iinfo b{font-size:13.5px;font-weight:600}
 .integ .iinfo span{display:block;font-size:12px;color:var(--ink-faint)}
-/* gestionnaire de templates */
+/* template manager */
 .tpl-row{display:flex;align-items:center;gap:12px;padding:12px 18px;border-bottom:1px solid var(--line)}
 .tpl-row:last-child{border-bottom:0}
 .tpl-row .ti{width:32px;height:32px;border-radius:8px;background:var(--accent-soft);color:var(--accent);display:grid;place-items:center;flex:none}
@@ -468,7 +467,7 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .tag.def{background:var(--accent-soft);color:var(--accent)}
 .tpl-row .tact{display:flex;gap:4px}
 
-/* ---------- modales (remplacent prompt/confirm natifs) ---------- */
+/* ---------- modals (instead of the native prompt/confirm) ---------- */
 .modal-host{position:fixed;inset:0;z-index:400;display:grid;place-items:center;padding:30px;background:rgba(8,21,38,.35);backdrop-filter:blur(6px);-webkit-backdrop-filter:blur(6px);opacity:0;pointer-events:none;transition:opacity .2s var(--eo)}
 .modal-host.open{opacity:1;pointer-events:auto}
 .modal{width:min(520px,100%);max-height:calc(100vh - 80px);overflow-y:auto;background:var(--bg-app);border:1px solid var(--line-strong);border-radius:var(--r-lg);box-shadow:var(--sh-lg);padding:20px 22px;transform:scale(.95) translateY(8px);opacity:0;transition:transform .22s var(--eo),opacity .18s var(--eo)}
@@ -494,12 +493,12 @@ body{font-family:var(--font);color:var(--ink);background:var(--bg-canvas);font-s
 .spinner.dark{border-color:var(--line-strong);border-top-color:var(--accent)}
 @keyframes spin{to{transform:rotate(360deg)}}
 
-/* poignée de redimensionnement fenêtre (frameless) */
+/* window resize grip (frameless) */
 .win-grip{position:fixed;right:0;bottom:0;width:18px;height:18px;z-index:600;cursor:nwse-resize;color:var(--ink-faint);opacity:.5;display:grid;place-items:center}
 .win-grip:hover{opacity:1}
 .win-grip svg{width:10px;height:10px}
 
-/* ---------- filtres + selection (Toutes les reunions) ---------- */
+/* ---------- filters + selection (All meetings) ---------- */
 .filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:2px 0 16px}
 .filters .select{height:32px;font-size:12.5px;min-width:auto;padding:0 10px}
 .fsearch{display:flex;align-items:center;gap:7px;height:32px;padding:0 10px;border-radius:9px;background:var(--bg-sunken);border:1px solid transparent;color:var(--ink-faint);min-width:150px;flex:1;max-width:280px;transition:border-color .15s var(--eo)}
@@ -525,7 +524,7 @@ body.sel-mode .meet-card .mc-check{display:grid}
 .meet-del:hover{background:var(--rec-soft);color:var(--rec)}
 .meet-del svg{width:15px;height:15px}
 
-/* langue du compte rendu (globe) */
+/* minutes language (globe) */
 .cr-gen-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:2px}
 .cr-lang{display:flex;align-items:center;gap:6px;color:var(--ink-faint)}
 .cr-lang svg{width:16px;height:16px;flex:none}
@@ -551,9 +550,9 @@ body.sel-mode .meet-card .mc-check{display:grid}
   .stagger>*{opacity:1}
 }
 
-/* ---------- accessibilité clavier ----------
-   Anneau de focus visible uniquement à la navigation clavier (:focus-visible), dans la
-   couleur d'accent de la charte. Les champs gardent leur bordure d'accent au focus. */
+/* ---------- keyboard accessibility ----------
+   Focus ring shown only during keyboard navigation (:focus-visible), in the accent
+   color. Input fields keep their accent border on focus. */
 :root{--focus-ring:0 0 0 2px var(--bg-app),0 0 0 4px var(--accent)}
 button:focus-visible,[role="button"]:focus-visible,[role="switch"]:focus-visible,[role="checkbox"]:focus-visible,
 select:focus-visible,a:focus-visible,summary:focus-visible,.tline .ts:focus-visible{outline:none;box-shadow:var(--focus-ring)}
@@ -561,15 +560,15 @@ input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outli
 .field input:focus-visible,.modal input:focus-visible,.modal textarea:focus-visible,.notes-editor:focus-visible,
 .search input:focus-visible,.gsearch input:focus-visible,.fsearch input:focus-visible,.tsearch input:focus-visible{outline:none}
 .meet-card:focus-visible,.folder-card:focus-visible,.cap:focus-visible,.tpl:focus-visible{border-color:var(--accent)}
-/* une carte focalisée au clavier montre ses actions de survol (supprimer, noter) */
+/* a card focused from the keyboard shows its hover actions (delete, note) */
 .meet-card:focus-within .meet-del,.cap:focus-within .cap-note,.tline:focus-within .tline-play{opacity:1}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
-/* lien d'action (ex-<a> sans href) : vrai bouton, même apparence */
+/* action link: a real button that looks like a link */
 .link-btn{border:0;background:none;padding:0;font:inherit;font-size:12.5px;color:var(--accent);font-weight:500;cursor:pointer;border-radius:4px}
 .link-btn:hover{text-decoration:underline}
-/* bouton désactivé dont l'enveloppe porte l'infobulle */
+/* disabled button whose wrapper carries the tooltip */
 .dis-tip{display:inline-flex}
 .btn:disabled{opacity:.5;cursor:not-allowed}
 .btn:disabled:hover{background:var(--bg-app);border-color:var(--line-strong)}
-/* toast d'échec */
+/* failure toast */
 .toast.err svg{color:#ffb4a8}

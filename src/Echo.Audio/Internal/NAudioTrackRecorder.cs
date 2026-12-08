@@ -12,7 +12,7 @@ internal sealed record CaptureEndpoint(IWaveIn Capture, string DeviceId, string 
 /// Mic (<see cref="WasapiCapture"/>) or endpoint-loopback (<see cref="WasapiLoopbackCapture"/>)
 /// track. Writes 16-bit PCM WAV + JSON sidecar, stamps the t0 anchor on the first frame,
 /// meters peak/RMS, and self-heals via a watchdog (device-change switch, dead-stream
-/// restart) padding silence to keep the perf clock — a port of capture.py TrackRecorder.
+/// restart), padding silence to keep the perf clock.
 /// The WAV format (rate, channels) is fixed by the FIRST device; any later device is
 /// converted to it (<see cref="CaptureConverter"/>: channel up/down-mix + resampling).
 /// Both tracks fill device dropouts with silence LIVE, in the data callback, so the WAV
@@ -33,7 +33,7 @@ internal sealed class NAudioTrackRecorder : TrackRecorderBase
     private readonly Role _defaultRole;
     private readonly Action<string>? _log;
     // True when the track opened on the *default* endpoint (no pinned device). A pinned
-    // device is never switched back to default by the watchdog (audit F2).
+    // device is never switched back to default by the watchdog.
     private readonly bool _openedOnDefault;
     private readonly Func<string?, CaptureEndpoint> _openCapture;
     private readonly Func<string?> _defaultDeviceId;
@@ -43,7 +43,7 @@ internal sealed class NAudioTrackRecorder : TrackRecorderBase
     private WaveFileWriter? _writer;
     private volatile string? _deviceId;
     private bool _stopped;
-    // Reused per-callback conversion buffer (grow-on-demand) — no per-callback alloc (audit F6).
+    // Reused per-callback conversion buffer (grow-on-demand): no per-callback alloc.
     private byte[] _scratch = Array.Empty<byte>();
     // Reused 1 s chunk of zeros for silence padding (sized once Rate/Channels are known).
     private byte[] _zero = Array.Empty<byte>();
@@ -62,7 +62,7 @@ internal sealed class NAudioTrackRecorder : TrackRecorderBase
     private bool _healthySeen;
     private int _neverDataRestarts;                          // mic "never delivered" restarts used
 
-    // Residual loopback drift, aggregated (was one log line every 30 s, 11 % of echo.log).
+    // Residual loopback drift, aggregated so it does not flood echo.log.
     private double _lastDriftLog = double.NegativeInfinity;
     private double _driftWindowMax;
     private double _driftSessionMax;
@@ -119,7 +119,7 @@ internal sealed class NAudioTrackRecorder : TrackRecorderBase
         }
     }
 
-    // Any readable mix format is fine now that every device is converted to the WAV format.
+    // Any readable mix format is fine: every device is converted to the WAV format.
     private static bool DeviceUsable(string deviceId)
     {
         try
@@ -334,16 +334,47 @@ internal sealed class NAudioTrackRecorder : TrackRecorderBase
                 GotAudible = true;
             }
 
+            if (_writeFailure is not null) return;   // the track stopped on a write failure
             try
             {
+                if (FailNextWrites is { } injected) throw injected;
                 _writer.Write(_scratch, 0, nbytes);
                 FramesWritten += frames;
             }
             catch (Exception ex)
             {
                 Error = ex.GetType().Name + ": " + ex.Message;
+                // The FILE refused the data: reopening the device cannot help. The watchdog
+                // stops the track once and says why, instead of restarting it in a loop.
+                _writeFailure = WriteFailureCode(ex);
             }
         }
+    }
+
+    // Write failure of the WAV (disk full, size limit, I/O error): "disk_full", "wav_limit" or
+    // "write_error". Set under _lock; once set, the track is stopped, never restarted.
+    private string? _writeFailure;
+    private bool _writeFailureReported;
+
+    /// <summary>Tests only: the next writes throw this instead of reaching the file.</summary>
+    internal Exception? FailNextWrites { get; set; }
+
+    /// <summary>Cause code when the track stopped on a write failure, else null.</summary>
+    internal string? WriteFailure { get { lock (_lock) return _writeFailure; } }
+
+    /// <summary>
+    /// Cause of a WAV write failure: "disk_full" (ERROR_DISK_FULL / ERROR_HANDLE_DISK_FULL),
+    /// "wav_limit" (NAudio's WaveFileWriter refuses to grow a RIFF file past 4 GB: its message
+    /// "WAV file too large", present in the shipped NAudio.Core 2.3.0; about 6 h 12 at
+    /// 48 kHz stereo 16 bits), else "write_error".
+    /// </summary>
+    internal static string WriteFailureCode(Exception ex)
+    {
+        const int ErrorDiskFull = unchecked((int)0x80070070), ErrorHandleDiskFull = unchecked((int)0x80070027);
+        if (ex is IOException && (ex.HResult == ErrorDiskFull || ex.HResult == ErrorHandleDiskFull)) return "disk_full";
+        if (ex is ArgumentException && (ex.Message ?? "").Contains("WAV file too large", StringComparison.OrdinalIgnoreCase))
+            return "wav_limit";
+        return "write_error";
     }
 
     private void OnStopped(object? sender, StoppedEventArgs e)
@@ -363,7 +394,7 @@ internal sealed class NAudioTrackRecorder : TrackRecorderBase
         // never wait on them.
         // Default-device change (headset<->speakers, dock…) → switch. ONLY when this
         // track was opened on the default endpoint: a user-pinned device must never be
-        // dragged back to the default by the watchdog (audit F2).
+        // dragged back to the default by the watchdog.
         string? switchCandidate = null;
         if (_openedOnDefault)
         {
@@ -376,6 +407,32 @@ internal sealed class NAudioTrackRecorder : TrackRecorderBase
         string? reason = null;
         string? switchTo = null;
         bool restart = false;
+        string? stopCode = null;
+        IWaveIn? stopCapture = null;
+        WasapiOut? stopKa = null;
+        lock (_lock)
+        {
+            if (_writer is null || _stopped) return;
+
+            if (_writeFailure is not null)
+            {
+                if (_writeFailureReported) return;
+                // Stop the capture once (the WAV keeps what it holds, finalised at Stop).
+                _writeFailureReported = true;
+                stopCode = _writeFailure;
+                stopCapture = Detach();
+                stopKa = DetachKeepAlive();
+            }
+        }
+        if (stopCode is not null)
+        {
+            ReleaseKeepAlive(stopKa);
+            ReleaseCapture(stopCapture);
+            // "[Echo.Audio.Stop] <track> <code>": translated into a notification by the app.
+            _log?.Invoke($"[Echo.Audio.Stop] {Label} {stopCode}");
+            return;
+        }
+
         lock (_lock)
         {
             if (_writer is null || _stopped) return;
@@ -411,9 +468,9 @@ internal sealed class NAudioTrackRecorder : TrackRecorderBase
             }
 
             // Mic that NEVER delivered a single frame: the _healthySeen guard above
-            // (needed for silence-prone loopback) would wait forever — seen live: a
-            // 95-min meeting with mic.wav at 0 byte and no restart. A mic normally
-            // delivers frames even during silence, so no data at all = stuck device.
+            // (needed for silence-prone loopback) would wait forever and leave an empty
+            // mic.wav for the whole meeting. A mic normally delivers frames even during
+            // silence, so no data at all = stuck device.
             if (!dead && !_healthySeen && Kind == TrackKind.Mic && FramesWritten == 0
                 && _neverDataRestarts < AudioConstants.MicNeverDataMaxRestarts
                 && (nowPerfSeconds - _wdLastAdvance) > AudioConstants.MicNeverDataSeconds)
@@ -442,7 +499,7 @@ internal sealed class NAudioTrackRecorder : TrackRecorderBase
     {
         // 1) Detach under the lock: from here on, the old capture's callbacks are ignored.
         //    Stop/dispose it OUTSIDE the lock (Dispose joins its capture thread, which may
-        //    be blocked on _lock in OnData: the former watchdog deadlock).
+        //    be blocked on _lock in OnData: stopping it under the lock deadlocks).
         IWaveIn? old;
         WasapiOut? oldKa;
         string? currentId;
@@ -553,7 +610,7 @@ internal sealed class NAudioTrackRecorder : TrackRecorderBase
         return SecondsToFrames(deficit / Rate);
     }
 
-    // Caller holds _lock. F5: WasapiLoopbackCapture can stop delivering frames during
+    // Caller holds _lock. WasapiLoopbackCapture can stop delivering frames during
     // digital silence. Holes are filled live in OnData (GapFill) as soon as frames
     // resume, and the tail is padded on Stop. This detector only reports the RESIDUAL
     // drift (endpoint still silent, no callback yet to trigger the fill), AGGREGATED:
@@ -586,7 +643,7 @@ internal sealed class NAudioTrackRecorder : TrackRecorderBase
                     + $"{RestartCount} relance(s).");
     }
 
-    // Caller holds _lock. F5: on Stop, bring the WAV up to the clock so it stays aligned
+    // Caller holds _lock. On Stop, bring the WAV up to the clock so it stays aligned
     // with speakers.jsonl when the device stopped delivering (loopback silence, mic stall).
     private void PadTailToClock()
     {
@@ -634,9 +691,33 @@ internal sealed class NAudioTrackRecorder : TrackRecorderBase
         {
             try { PadTailToClock(); } catch { /* padding is best-effort */ }
             try { LogDriftRecap(); } catch { /* ignore */ }
+            bool hadWriter = _writer is not null;
             try { _writer?.Dispose(); } catch { /* ignore */ }
             _writer = null;
+            // After a write failure (disk full) NAudio's Dispose flushes its buffer
+            // BEFORE patching the header sizes; when that flush fails too, the RIFF and data
+            // sizes keep their 0 placeholders. Rewrite them from the file length (no growth:
+            // 8 bytes overwritten in place) so the WAV left behind is a standard one.
+            if (hadWriter && _writeFailure is not null) EnsureReadableHeader(WavPath, _log);
         }
         WriteSidecar(true);
+    }
+
+    /// <summary>Fix the RIFF and data sizes of <paramref name="wavPath"/> from its length when
+    /// they are stale (0 placeholders of a writer that could not finalise). Never throws.</summary>
+    internal static bool EnsureReadableHeader(string wavPath, Action<string>? log)
+    {
+        try
+        {
+            if (!File.Exists(wavPath)) return false;
+            bool fixedIt = Echo.Core.Storage.OrphanRecovery.RepairHeader(wavPath);
+            if (fixedIt) log?.Invoke($"[Echo.Audio] {Path.GetFileName(wavPath)}: header sizes rewritten after a write failure");
+            return fixedIt;
+        }
+        catch (Exception ex)
+        {
+            log?.Invoke($"[Echo.Audio] {Path.GetFileName(wavPath)}: header repair failed ({ex.GetType().Name})");
+            return false;
+        }
     }
 }

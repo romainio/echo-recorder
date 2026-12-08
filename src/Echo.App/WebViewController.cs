@@ -14,11 +14,11 @@ namespace Echo.App;
 
 /// <summary>
 /// Owns the lifecycle of one <see cref="WebView2"/> hosted in a WPF <see cref="Panel"/>.
-/// Centralises three concerns that used to live ad-hoc in the windows:
-///   1. <b>Self-healing</b> (the "widget froze / app looked dead" fix): subscribes
-///      <see cref="CoreWebView2.ProcessFailed"/>; on a renderer/browser process death it
-///      disposes the dead control and recreates a fresh one <i>in place</i> — same window,
-///      same bridge, page reloads — up to <see cref="MaxHeal"/> attempts with a short
+/// Centralises three concerns:
+///   1. <b>Self-healing</b> (keeps a frozen widget or a dead-looking app from staying that
+///      way): subscribes <see cref="CoreWebView2.ProcessFailed"/>; on a renderer/browser
+///      process death it disposes the dead control and recreates a fresh one <i>in place</i>
+///      (same window, same bridge, page reloads), up to <see cref="MaxHeal"/> attempts with a short
 ///      backoff, then shows a visible error. The heal counter resets on every successful
 ///      navigation, so isolated failures always recover and only a true crash-loop trips.
 ///   2. <b>Dispose-on-hide</b> (RAM strategy): <see cref="TeardownAsync"/> disposes the
@@ -36,7 +36,7 @@ public sealed class WebViewController
     private readonly Func<Bridge> _bridgeFactory;
     private readonly Window _owner;
     private readonly string _fileUri;
-    private readonly string _name;          // "main" / "widget" — for logs + the "…webview ready" line
+    private readonly string _name;          // "main" / "widget": for logs + the "…webview ready" line
 
     private readonly SemaphoreSlim _gate = new(1, 1);
     private WebView2? _web;
@@ -81,7 +81,7 @@ public sealed class WebViewController
     /// <summary>Fire-and-forget teardown (from UI event handlers).</summary>
     public void Teardown() => _ = TeardownAsync();
 
-    /// <summary>Permanent close (window closing / app quit) — no further recreation.</summary>
+    /// <summary>Permanent close (window closing / app quit): no further recreation.</summary>
     public void Close()
     {
         _closed = true;

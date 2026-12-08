@@ -9,8 +9,8 @@ namespace Echo.Audio.Internal;
 /// 16-bit PCM at <see cref="TargetRate"/> / <see cref="TargetChannels"/>. The WAV format
 /// is set once at open; a watchdog restart or a default-device switch may land on a
 /// device with another mix format (Bluetooth HFP 16 kHz mono, 44.1 kHz USB headset,
-/// 4-channel array mic…). Writing those bytes as-is stretched / corrupted the WAV, and
-/// refusing the device lost the track. Stateful (resampler history across callbacks):
+/// 4-channel array mic…). Writing those bytes as-is would stretch or corrupt the WAV, and
+/// refusing the device would lose the track. Stateful (resampler history across callbacks):
 /// create one per capture instance.
 /// </summary>
 internal sealed class CaptureConverter

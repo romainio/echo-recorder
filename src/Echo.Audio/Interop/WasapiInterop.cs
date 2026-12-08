@@ -5,12 +5,10 @@ namespace Echo.Audio.Interop;
 // ─────────────────────────────────────────────────────────────────────────────
 //  Hand-written WASAPI process-loopback interop.
 //
-//  Port of teams-recorder/process_loopback.py. There is NO managed equivalent
-//  for per-process loopback: it requires ActivateAudioInterfaceAsync (Mmdevapi)
-//  with an AUDIOCLIENT_ACTIVATION_PARAMS blob carried inside a VT_BLOB
-//  PROPVARIANT, an agile completion handler, and the raw IAudioClient /
-//  IAudioCaptureClient COM interfaces. All GUIDs / flags are verbatim from the
-//  Python source (see docs/contract/audio.md §1).
+//  There is NO managed equivalent for per-process loopback: it requires
+//  ActivateAudioInterfaceAsync (Mmdevapi) with an AUDIOCLIENT_ACTIVATION_PARAMS
+//  blob carried inside a VT_BLOB PROPVARIANT, an agile completion handler, and
+//  the raw IAudioClient / IAudioCaptureClient COM interfaces.
 // ─────────────────────────────────────────────────────────────────────────────
 
 internal static class WasapiConstants
@@ -28,7 +26,7 @@ internal static class WasapiConstants
     public const uint AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY = 0x08000000;
     public const uint AUDCLNT_BUFFERFLAGS_SILENT = 0x2;
 
-    /// <summary>hnsBufferDuration = 2 s in 100-ns units (shared mode, matches Python).</summary>
+    /// <summary>hnsBufferDuration = 2 s in 100-ns units (shared mode).</summary>
     public const long BufferDuration100Ns = 20_000_000;
 
     public const int S_OK = 0;
@@ -64,7 +62,7 @@ internal struct WAVEFORMATEX
     }
 }
 
-// union flattened to the single process-loopback member (matches Python)
+// union flattened to the single process-loopback member
 [StructLayout(LayoutKind.Sequential)]
 internal struct AUDIOCLIENT_ACTIVATION_PARAMS
 {
@@ -103,7 +101,7 @@ internal interface IActivateAudioInterfaceCompletionHandler
     int ActivateCompleted(IActivateAudioInterfaceAsyncOperation activateOperation);
 }
 
-// Marker interface — agility lets the callback fire on an arbitrary MTA thread.
+// Marker interface: agility lets the callback fire on an arbitrary MTA thread.
 [ComImport, Guid("94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90"),
  InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IAgileObject
@@ -145,7 +143,7 @@ internal interface IAudioCaptureClient
 /// <summary>
 /// Managed completion handler. Implements the completion-handler interface plus
 /// IAgileObject (required so the OS can fire ActivateCompleted on a pool thread).
-/// ActivateCompleted just signals the waiter and returns S_OK (mirrors Python).
+/// ActivateCompleted just signals the waiter and returns S_OK.
 /// </summary>
 internal sealed class ActivateCompletionHandler
     : IActivateAudioInterfaceCompletionHandler, IAgileObject, IDisposable
@@ -160,7 +158,7 @@ internal sealed class ActivateCompletionHandler
 
     public bool Wait(TimeSpan timeout) => _done.Wait(timeout);
 
-    // Dispose the wait handle after activation completes — one per (re)activation (audit F7).
+    // Dispose the wait handle after activation completes: one per (re)activation.
     public void Dispose() => _done.Dispose();
 }
 

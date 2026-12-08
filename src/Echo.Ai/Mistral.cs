@@ -7,15 +7,33 @@ namespace Echo.Ai;
 /// <summary>One chat message for the Mistral chat completions endpoint.</summary>
 public sealed record ChatMessage(string Role, string Content);
 
-/// <summary>One extracted Voxtral segment (timestamps in track-local seconds).</summary>
-public sealed record VoxSegment(double? Start, double? End, string Text, string? VoxSpeaker);
+/// <summary>One extracted Voxtral segment (timestamps in track-local seconds). Every parser
+/// (Voxtral, Gemini, Whisper) builds its segments through this record, so the text is made
+/// single-line HERE: a line break inside a segment would let the engine output forge a fake
+/// "[mm:ss] Name :" speaker turn in the transcript and in the CR prompt.</summary>
+public sealed record VoxSegment(double? Start, double? End, string Text, string? VoxSpeaker)
+{
+    public string Text { get; init; } = OneLine(Text);
+
+    /// <summary>CR, LF, NEL and the Unicode line / paragraph separators become one space each
+    /// (CRLF counts as one break).</summary>
+    public static string OneLine(string? text)
+    {
+        var s = text ?? "";
+        if (s.IndexOfAny(LineBreaks) < 0) return s;
+        return s.Replace("\r\n", " ").Replace('\r', ' ').Replace('\n', ' ')
+                .Replace('\u0085', ' ').Replace('\u2028', ' ').Replace('\u2029', ' ');
+    }
+
+    private static readonly char[] LineBreaks = { '\r', '\n', '\u0085', '\u2028', '\u2029' };
+}
 
 /// <summary>Parsed Voxtral transcription response (tolerant to field aliasing).</summary>
 public sealed record VoxtralResult(string? Text, string? Language, IReadOnlyList<VoxSegment> Segments, string RawJson);
 
 /// <summary>
 /// Tolerant parser for the Voxtral transcription response. Field aliasing is
-/// deliberate and load-bearing (see ai.md §1.7 / §6.3):
+/// deliberate and load-bearing:
 ///  - start:  <c>start</c>  -> <c>start_time</c>
 ///  - end:    <c>end</c>    -> <c>end_time</c>
 ///  - speaker: <c>speaker_id</c> FIRST, then <c>speaker</c>, then <c>speaker_index</c>
@@ -52,16 +70,19 @@ public static class VoxtralResponseParser
     private static string? GetString(JsonElement e, string name)
         => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
+    /// <summary>A finite number, or null: "NaN" / "Infinity" given as strings parse as doubles
+    /// and would poison the ordering and the timestamp formatting downstream.</summary>
     private static double? GetDouble(JsonElement e, string name)
     {
         if (!e.TryGetProperty(name, out var v)) return null;
-        return v.ValueKind switch
+        double? d = v.ValueKind switch
         {
-            JsonValueKind.Number => v.TryGetDouble(out var d) ? d : null,
+            JsonValueKind.Number => v.TryGetDouble(out var n) ? n : null,
             JsonValueKind.String => double.TryParse(v.GetString(), System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out var d) ? d : null,
+                System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : null,
             _ => null,
         };
+        return d is { } x && double.IsFinite(x) ? x : null;
     }
 
     /// <summary>speaker_id (int or string) -> speaker -> speaker_index, as a string; null if none.</summary>
@@ -96,7 +117,7 @@ public static class MistralRequestBuilder
     public const string DefaultBaseUrl = "https://api.mistral.ai";
 
     /// <summary>Form-field name for repeated array fields. Mistral/httpx repeats the
-    /// bare key (no <c>[]</c> suffix); confirm against a live 200 if biasing looks inert.</summary>
+    /// bare key (no <c>[]</c> suffix).</summary>
     public const string ContextBiasField = "context_bias";
     public const string TimestampGranularitiesField = "timestamp_granularities";
 
@@ -178,7 +199,7 @@ public sealed class MistralApiException : LlmApiException
     }
 
     /// <summary>429 with <c>x-ratelimit-limit-req-minute: 0</c>: the key is allowed ZERO requests
-    /// per minute on this model (seen 2026-10-13 on mistral-small/medium-latest). Mistral's way of
+    /// per minute on this model (e.g. mistral-small/medium-latest on a free key). Mistral's way of
     /// saying "not in your plan"; retrying can never succeed.</summary>
     public bool IsZeroQuota { get; }
 
@@ -193,20 +214,20 @@ public sealed class MistralApiException : LlmApiException
     public string? Model { get; }
 
     /// <summary>403 "This model is not available in your subscription tier": the KEY is fine,
-    /// the model is simply not part of its plan (seen 2026-09-25 on mistral-large-latest).</summary>
+    /// the model is simply not part of its plan (e.g. mistral-large-latest).</summary>
     public bool IsTierRestricted
         => IsZeroQuota
            || StatusCode == 403 && ((ServerMessage ?? "").Contains("subscription tier", StringComparison.OrdinalIgnoreCase)
                                     || (ServerMessage ?? "").Contains("not available in your", StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>400 "Invalid model": the model id does not exist (seen on voxtral-small-latest).</summary>
+    /// <summary>400 "Invalid model": the model id does not exist (e.g. voxtral-small-latest).</summary>
     public bool IsInvalidModel
         => StatusCode is 400 or 404 && ((ServerMessage ?? "").Contains("invalid model", StringComparison.OrdinalIgnoreCase)
                                         || (ServerMessage ?? "").Contains("invalid_model", StringComparison.OrdinalIgnoreCase));
 
     public override bool IsContextOverflow => ContextOverflowFromStatus();
 
-    /// <summary>French, user-facing, actionable — shown in toasts/balloons.</summary>
+    /// <summary>French, user-facing, actionable: shown in toasts/balloons.</summary>
     public override string UserMessage => this switch
     {
         { IsTierRestricted: true } =>
@@ -236,7 +257,7 @@ public sealed class MistralApiException : LlmApiException
 /// Mistral SDK; this uses <see cref="HttpClient"/> + <see cref="System.Text.Json"/>.
 /// Reproduces the parameter-shedding ladder (transcription) and the
 /// response_format fallback (chat), and retries transient failures (429/5xx/network)
-/// with backoff — a post-meeting pipeline must survive a one-minute rate-limit window.
+/// with backoff, since a post-meeting pipeline must survive a one-minute rate-limit window.
 /// </summary>
 public sealed class MistralClient : ITranscribeClient, IChatClient, IModelCatalog, IModelFallbackSource
 {
@@ -244,8 +265,8 @@ public sealed class MistralClient : ITranscribeClient, IChatClient, IModelCatalo
     public const string FallbackChatModel = "ministral-8b-latest";
 
     /// <summary>Fallback chain, tried in order (skipping the refused model). Free-plan models
-    /// first: on 2026-10-13 a free key got 0 req/min on mistral-small/medium while ministral-8b
-    /// and open-mistral-nemo answered at 188 req/min. mistral-small last, for paid keys.</summary>
+    /// first: a free key can get 0 req/min on mistral-small/medium while ministral-8b
+    /// and open-mistral-nemo answer at 188 req/min. mistral-small last, for paid keys.</summary>
     public static readonly IReadOnlyList<string> FallbackChatModels =
         new[] { FallbackChatModel, "open-mistral-nemo", "mistral-small-latest" };
 
@@ -291,7 +312,7 @@ public sealed class MistralClient : ITranscribeClient, IChatClient, IModelCatalo
     /// <summary>
     /// Transcribe one WAV. Ladder: full (diarize + bias) -> drop bias (keep diarize)
     /// -> drop diarize. The byte buffer is reused (equivalent to f.seek(0)).
-    /// The ladder ONLY degrades on 400/422 (server rejecting a parameter) — a 429 or
+    /// The ladder ONLY degrades on 400/422 (server rejecting a parameter). A 429 or
     /// 5xx is retried with backoff by <see cref="SendWithRetryAsync"/> and, if it
     /// still fails, must surface as-is: re-uploading without diarize would not fix a
     /// rate limit, it would just burn more of it and silently lose diarisation.
@@ -307,7 +328,7 @@ public sealed class MistralClient : ITranscribeClient, IChatClient, IModelCatalo
         catch (MistralApiException e) when (e.IsInvalidModel
                                              && !string.Equals(model, FallbackTranscribeModel, StringComparison.OrdinalIgnoreCase))
         {
-            // 400 "Invalid model" (voxtral-small-latest, 2026-09-25): the model id is wrong, not
+            // 400 "Invalid model" (e.g. voxtral-small-latest): the model id is wrong, not
             // the audio. One retry on the always-available mini model rather than losing the meeting.
             var line = $"[Mistral] modèle {model} inconnu, repli sur {FallbackTranscribeModel}";
             ReportFallback(model, FallbackTranscribeModel, "invalid_model", line);
@@ -458,10 +479,10 @@ public sealed class MistralClient : ITranscribeClient, IChatClient, IModelCatalo
     /// One chat completion. Returns the assistant message content.
     /// With <paramref name="jsonObject"/> (minutes/CR path) it requests
     /// response_format=json_object and falls back without it ONLY when the server
-    /// rejects the parameter itself (400/422) — a 429/5xx is already retried with
+    /// rejects the parameter itself (400/422). A 429/5xx is already retried with
     /// backoff, and re-sending without JSON mode would not fix it (it would burn
     /// more rate limit and lose the structured output).
-    /// WITHOUT it (summary, free-text paths) the request is plain — forcing JSON
+    /// WITHOUT it (summary, free-text paths) the request is plain: forcing JSON
     /// mode on a prose prompt makes the model wrap its answer in {"content": …},
     /// which then shows up verbatim in the UI.
     /// </summary>
@@ -476,8 +497,8 @@ public sealed class MistralClient : ITranscribeClient, IChatClient, IModelCatalo
         catch (MistralApiException e) when (e.IsTierRestricted)
         {
             // The key works but the model is outside its plan: 403 "not available in your
-            // subscription tier" (mistral-large-latest, 2026-09-25) or a 429 with a 0 req/min
-            // allowance (mistral-small-latest, 2026-10-13). Walk the fallback chain so the
+            // subscription tier" (e.g. mistral-large-latest) or a 429 with a 0 req/min
+            // allowance (e.g. mistral-small-latest). Walk the fallback chain so the
             // CR / summary / postprocess survive instead of failing the session.
             var last = e;
             foreach (var fallback in FallbackChatModels)

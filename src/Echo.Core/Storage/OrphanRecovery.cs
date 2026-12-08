@@ -6,11 +6,10 @@ using System.Text.Json.Nodes;
 namespace Echo.Core.Storage;
 
 /// <summary>
-/// Startup repair of sessions whose capture never reached Stop (app killed, or the
-/// 2026-09-14/16 "orphaned capture" bug where a second start replaced the running
-/// session). Such a folder has mic.wav/system.wav but no session.json, a WAV header
+/// Startup repair of sessions whose capture never reached Stop (e.g. the app was killed).
+/// Such a folder has mic.wav/system.wav but no session.json, a WAV header
 /// whose RIFF/data sizes were never finalised (NAudio writes them on Dispose only) and
-/// a sidecar still saying got_audio=false / t0=null, so the transcriber ignored the track.
+/// a sidecar still saying got_audio=false / t0=null, so the transcriber ignores the track.
 /// Recovery: fix the WAV headers from the file length, patch the sidecars (duration,
 /// frames, estimated t0) and write a session.json so the session lists with its
 /// duration and can be transcribed on demand. Nothing is transcribed automatically.
@@ -93,7 +92,7 @@ public static class OrphanRecovery
         return true;
     }
 
-    /// <summary>True when another process still writes the file (a live capture) — never touch it.</summary>
+    /// <summary>True when another process still writes the file (a live capture): never touch it.</summary>
     private static bool IsLocked(string path)
     {
         try { using var _ = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None); return false; }
@@ -104,12 +103,17 @@ public static class OrphanRecovery
     public sealed record Result(int Recovered, List<string> Dirs);
 
     /// <summary>Scan <paramref name="recordingsDir"/> and recover every orphaned session.
-    /// <paramref name="skipDir"/> is the session currently being recorded (never touched).</summary>
-    public static Result Run(string recordingsDir, string? skipDir, Action<string> log)
+    /// <paramref name="skipDir"/> is the session currently being recorded (never touched).
+    /// <paramref name="renameWithSubject"/>: a recovered time-only Teams folder takes
+    /// its meeting name, as at a normal stop (<see cref="SessionFolderRename"/>); off by default,
+    /// turned on together with the stop rename, which relies on the same path guards in the
+    /// page bridge. <see cref="Result.Dirs"/> holds the final paths.</summary>
+    public static Result Run(string recordingsDir, string? skipDir, Action<string> log, bool renameWithSubject = false)
     {
         var done = new List<string>();
         if (!Directory.Exists(recordingsDir)) return new Result(0, done);
-        foreach (var dir in Directory.EnumerateDirectories(recordingsDir))
+        // A snapshot: a recovered folder renamed below must not be enumerated a second time.
+        foreach (var dir in Directory.GetDirectories(recordingsDir))
         {
             try
             {
@@ -118,9 +122,11 @@ public static class OrphanRecovery
                 var wavs = SessionLayout.Tags.Where(t => SessionLayout.Exists(dir, t + ".wav")).ToList();
                 if (wavs.Count == 0) continue;
                 if (wavs.Any(t => IsLocked(SessionLayout.Find(dir, t + ".wav")))) continue;   // live capture elsewhere
-                if (RecoverSession(dir, wavs, log)) done.Add(dir);
+                if (!RecoverSession(dir, wavs, log)) continue;
+                // The WAVs are closed (unlocked, checked above): same rule as the stop.
+                done.Add(renameWithSubject ? SessionFolderRename.TryRename(dir, log) ?? dir : dir);
             }
-            catch (Exception ex) { log($"[recovery] {Path.GetFileName(dir)}: {ex.Message}"); }
+            catch (Exception ex) { log($"[recovery] {LogRef.Session(dir)}: {ex.Message}"); }
         }
         return new Result(done.Count, done);
     }
@@ -169,9 +175,19 @@ public static class OrphanRecovery
             {
                 ["wav"] = wav, ["duration_s"] = Math.Round(dur, 3), ["error"] = null, ["recovered"] = true,
             };
-            log($"[recovery] {Path.GetFileName(dir)}/{tag}.wav: {dur / 60:0.0} min{(repaired ? ", header repaired" : "")}");
+            log($"[recovery] {LogRef.Session(dir)}/{tag}.wav: {dur / 60:0.0} min{(repaired ? ", header repaired" : "")}");
         }
         if (usable == 0) return false;
+
+        // The subject Teams exposed during the call (meeting_title.txt, written by the watch
+        // loop) is promoted at the stop; a capture that never reached the stop kept it aside.
+        // Same rule as the stop: only a blank name is filled.
+        try
+        {
+            if (MeetingFile.FillBlanks(dir, MeetingFile.DetectedTitle(dir)))
+                log($"[recovery] {LogRef.Session(dir)}: meeting title recovered from the Teams watch");
+        }
+        catch (Exception ex) { log($"[recovery] {LogRef.Session(dir)}: title not recovered ({ex.GetType().Name})"); }
 
         bool physical = false;
         try

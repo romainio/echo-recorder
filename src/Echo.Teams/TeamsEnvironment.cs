@@ -22,7 +22,7 @@ public static class TeamsEnvironment
     /// <summary>
     /// Persists the accessibility flag as a USER env var (no admin required) and mirrors it
     /// into the current process. The effect only applies after Teams is fully quit and
-    /// relaunched — the caller MUST prompt the user to restart Teams. Existing content of the
+    /// relaunched: the caller MUST prompt the user to restart Teams. Existing content of the
     /// variable is preserved (the flag is appended if not already present).
     /// </summary>
     public static void SetAccessibilityFlag()
@@ -37,13 +37,13 @@ public static class TeamsEnvironment
     }
 }
 
-/// <summary>Result of a Teams UIA self-test (analogous to <c>teams_speaker.py --dump</c>).</summary>
+/// <summary>Result of a Teams UIA self-test.</summary>
 /// <param name="MeetingWindowFound">A non-hub meeting window was located.</param>
 /// <param name="NodeCount">Descendant nodes visited in the meeting window.</param>
 /// <param name="HangupButtonFound">≥1 hangup AutomationId present (a call is in progress).</param>
 /// <param name="SpeakerRingCount">Count of active-speaker ring tiles found.</param>
 /// <param name="NamePillCount">Count of participant name-pill labels found.</param>
-/// <param name="TreeLooksEmpty">The tree is suspiciously empty — likely the accessibility flag is missing.</param>
+/// <param name="TreeLooksEmpty">The tree is suspiciously empty: likely the accessibility flag is missing.</param>
 public sealed record TeamsHealth(
     bool MeetingWindowFound,
     int NodeCount,

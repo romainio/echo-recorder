@@ -90,30 +90,40 @@ internal static class HotkeyManager
     {
         var sv = _services;
         if (sv is null) return;
+        ToggleRecording(sv, "hotkey", "hk_start", "hk_stop");
+    }
+
+    /// <summary>Start a recording, or stop the one in progress and process it. One code path for
+    /// the global hotkey and the tray menu, so both obey the same guards.
+    /// <paramref name="startKey"/> / <paramref name="stopKey"/>: i18n keys of the notice shown.</summary>
+    internal static void ToggleRecording(AppServices sv, string source, string startKey, string stopKey)
+    {
         _ = Task.Run(async () =>
         {
             try
             {
                 var sm = sv.Session;
                 // A press while the previous capture is still being finalised (IsRecording is
-                // already false then) used to START a new recording: ignore it.
+                // already false then) must not START a new recording: ignore it.
                 if (sm.IsStopping)
                 {
-                    Log.Info("[hotkey] ignoré : arrêt de l'enregistrement en cours");
+                    Log.Info($"[{source}] ignoré : arrêt de l'enregistrement en cours");
                     return;
                 }
                 if (sm.IsRecording || sm.CaptureAlive)
                 {
-                    sv.Notifier.Notify(sv.I18n.T("hk_stop"));
+                    Log.Info($"[{source}] arrêt de l'enregistrement");
+                    sv.Notifier.Notify(sv.I18n.T(stopKey));
                     await sm.StopAndProcessAsync();
                 }
                 else
                 {
-                    sv.Notifier.Notify(sv.I18n.T("hk_start"));
+                    Log.Info($"[{source}] démarrage de l'enregistrement");
+                    sv.Notifier.Notify(sv.I18n.T(startKey));
                     await sm.StartSmartAsync();
                 }
             }
-            catch (Exception ex) { Log.Error("hotkey action", ex); }
+            catch (Exception ex) { Log.Error($"{source} action", ex); }
         });
     }
 

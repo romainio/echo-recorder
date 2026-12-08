@@ -38,7 +38,7 @@ Infos r*union.txt
 *.docx
 *.vtt
 
-# Internal working notes (kept locally, not published)
+# Local files
 docs/*
 !docs/ARCHITECTURE.md
 src/Echo.App/Assets/help/*.png

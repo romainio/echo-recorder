@@ -3,7 +3,7 @@ using Echo.Core.Models;
 namespace Echo.Core.Abstractions;
 
 // ─────────────────────────────────────────────────────────────────────────────
-//  Audio (implemented in Echo.Audio) — see docs/contract/audio.md
+//  Audio (implemented in Echo.Audio)
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// <summary>
@@ -33,7 +33,7 @@ public interface IAudioCaptureService : IAsyncDisposable
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-//  Teams (implemented in Echo.Teams) — see docs/contract/teams.md
+//  Teams (implemented in Echo.Teams)
 // ─────────────────────────────────────────────────────────────────────────────
 
 /// <summary>UI-Automation driven Teams awareness: detection, speaker watch, roster, PIDs.</summary>
@@ -41,6 +41,10 @@ public interface ITeamsMonitor
 {
     /// <summary>True when a call is active (hangup-button present in the Teams UIA tree).</summary>
     bool InMeeting();
+
+    /// <summary>Same read, but null when it FAILED (UIA error or timeout): undecided, which
+    /// the auto-stop must not count as the end of the call.</summary>
+    bool? ReadInMeeting() => InMeeting();
 
     /// <summary>Read the current meeting subject + roster (blocking up to <paramref name="timeout"/>).</summary>
     MeetingInfo ReadMeetingInfo(TimeSpan timeout);
@@ -63,7 +67,7 @@ public interface ITeamsTranscriptImporter
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-//  AI pipeline (implemented in Echo.Ai) — see docs/contract/ai.md
+//  AI pipeline (implemented in Echo.Ai)
 // ─────────────────────────────────────────────────────────────────────────────
 
 public sealed record TranscriptionRequest(

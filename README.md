@@ -4,7 +4,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0D2F4B" alt="Platform: Windows 10 and 11">
   <img src="https://img.shields.io/badge/works%20with-Microsoft%20Teams-2f6db0" alt="Works with Microsoft Teams">
-  <img src="https://img.shields.io/badge/.NET-8-512BD4?logo=dotnet&logoColor=white" alt=".NET 8">
+  <img src="https://img.shields.io/badge/.NET-10-512BD4?logo=dotnet&logoColor=white" alt=".NET 10">
   <img src="https://img.shields.io/badge/license-MIT-2ea44f" alt="License: MIT">
 </p>
 <p align="center"><b>English</b> · <a href="README.fr.md">Français</a> · <a href="README.es.md">Español</a></p>
@@ -53,6 +53,10 @@ models tagged **Free** work with a free key.
 The installer is not signed yet: if Windows shows "Windows protected your PC", click "More info",
 then "Run anyway". All versions are in [Releases](../../releases).
 
+Updates are checked before they install: the package must match the SHA-256 published with it,
+and once the release signing key is in place, the update manifest must carry a valid signature
+made with a key kept off GitHub.
+
 Requirements: Windows 10 or 11 with WebView2, Microsoft Teams (new version). The interface is
 available in French and English.
 
@@ -67,12 +71,11 @@ available in French and English.
 
 ```powershell
 dotnet build Echo.sln -c Release
-dotnet test tests/Echo.Tests/Echo.Tests.csproj
 ```
 
-.NET 8 SDK, WPF + WebView2 (interface in `ui/`), NAudio (WASAPI capture), FlaUI (reading Teams).
-See `docs/ARCHITECTURE.md`. `ffmpeg.exe` is expected in `bin/` next to the exe
-(`tools/get-ffmpeg.ps1` downloads it).
+.NET 10 SDK, WPF + WebView2 (interface in `ui/`), NAudio (WASAPI capture), FlaUI (reading Teams).
+See `docs/ARCHITECTURE.md`. `ffmpeg.exe` is expected in `bin/` next to the exe: it comes from
+`ffmpeg-audio-<version>-win64.zip`, attached to every release.
 
 ## Feedback
 

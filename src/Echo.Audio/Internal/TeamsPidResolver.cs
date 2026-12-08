@@ -5,9 +5,7 @@ using NAudio.CoreAudioApi;
 namespace Echo.Audio.Internal;
 
 /// <summary>
-/// Teams process discovery for process-loopback targeting. Ports
-/// process_loopback.teams_root_pids / teams_target_pids and
-/// audio_guard.pick_target_pid. Parent-PID discovery uses
+/// Teams process discovery for process-loopback targeting. Parent-PID discovery uses
 /// CreateToolhelp32Snapshot (no BCL API for parent PID); recency uses
 /// Process.StartTime; render sessions come from NAudio's AudioSessionManager.
 /// </summary>
@@ -105,7 +103,7 @@ internal static class TeamsPidResolver
     /// <summary>
     /// PIDs owning a render audio session, over EVERY active render endpoint (not only the
     /// default multimedia one: Teams typically renders on the COMMUNICATIONS device, which
-    /// is often a different endpoint — the old default-only scan missed its session entirely).
+    /// is often a different endpoint, so a default-only scan would miss its session entirely).
     /// Returns both sets: any session, and sessions currently ACTIVE (playing right now).
     /// </summary>
     private static (HashSet<uint> Any, HashSet<uint> Active) RenderSessionPids()
@@ -143,7 +141,7 @@ internal static class TeamsPidResolver
     }
 
     /// <summary>
-    /// audio_guard.pick_target_pid, session-state aware: media-host with an ACTIVE session
+    /// Best single target, session-state aware: media-host with an ACTIVE session
     /// > media-host with any session > media-host > root (same ladder), each
     /// most-recent-first. Null if no Teams.
     /// </summary>
@@ -179,11 +177,11 @@ internal static class TeamsPidResolver
     }
 
     /// <summary>
-    /// Try-order used by the system controller: pick_target_pid first (session-aware),
-    /// then any teams_target_pids not already present (capture.SystemLoopback._resolve_teams_pids).
+    /// Try-order used by the system controller: <see cref="PickTargetPid"/> first (session-aware),
+    /// then any <see cref="TeamsTargetPids"/> entry not already present.
     /// <paramref name="log"/> receives ONE decision trace (which Teams processes exist, which
-    /// own (active) render sessions, and the final order) — this is what tells us, from a real
-    /// meeting's echo.log, why process-loopback picked the wrong target if it ever does.
+    /// own (active) render sessions, and the final order), so echo.log shows why process-loopback
+    /// picked a given target.
     /// </summary>
     public static List<uint> ResolveTeamsPids(Action<string>? log = null)
     {

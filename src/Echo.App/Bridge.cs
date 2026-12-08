@@ -5,6 +5,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Echo.App.Engine;
 using Echo.Core;
 using Echo.Core.Models;
@@ -35,10 +36,10 @@ public interface IAppShell
 }
 
 /// <summary>
-/// The JS↔native contract (echo_ui.Api, 57 methods). The JS shim posts
+/// The JS↔native contract (57 methods). The JS shim posts
 /// {id, method, args}; this dispatches to a method table and returns a JSON result.
 /// Query methods run synchronously (fast file IO); state-changing engine calls are
-/// fired on background tasks and return immediately (Python's per-call thread).
+/// fired on background tasks and return immediately.
 /// </summary>
 public sealed class Bridge
 {
@@ -65,8 +66,8 @@ public sealed class Bridge
     internal string RecordingsDir => _s.Paths.RecordingsDir;
 
     /// <summary>Set by <see cref="WebViewHost"/>: re-maps https://echo-recordings/ at once when
-    /// the user picks another recordings folder (the audio player used to keep pointing at
-    /// the old folder until the view was recreated).</summary>
+    /// the user picks another recordings folder, so the audio player follows it without
+    /// recreating the view.</summary>
     internal Action<string>? RecordingsDirChanged { get; set; }
 
     public async Task<object?> DispatchAsync(string method, JsonElement[] a)
@@ -76,7 +77,6 @@ public sealed class Bridge
             // ── live state / meta ──────────────────────────────────────────
             case "get_state": return GetState();
             case "get_meta": return GetMeta();
-            case "strings": return new { lang = _s.I18n.Lang, table = _s.I18n.Table };
 
             // ── sessions list & detail ─────────────────────────────────────
             case "recents": return _s.Query.Recents(IntOr(a, 0, 6));
@@ -95,7 +95,6 @@ public sealed class Bridge
 
             // ── recording controls ─────────────────────────────────────────
             case "start": Fire(() => _s.Session.StartSmartAsync()); return true;
-            case "start_physical": Fire(() => _s.Session.StartAsync(physical: true)); return true;
             case "stop": Fire(() => _s.Session.StopAndProcessAsync()); return true;
             case "retranscribe": return Retranscribe(Str(a, 0));
             case "generate": return Generate(Str(a, 0), StrN(a, 1), StrN(a, 2));
@@ -118,18 +117,14 @@ public sealed class Bridge
 
             // ── settings & key ─────────────────────────────────────────────
             case "set_setting": return SetSetting(Str(a, 0), a.Length > 1 ? a[1] : default);
-            case "set_lang": _s.Settings.Set("app_lang", Str(a, 0)); return true;
+            case "set_lang": return SetSetting("app_lang", a.Length > 0 ? a[0] : default);
             case "set_autostart": return SetAutostart(BoolOr(a, 0, false));
-            case "key_present": return _s.Secret.KeyPresent();
             case "save_key": return SaveKey(Str(a, 0));
             case "test_key": return await TestKeyAsync(StrN(a, 0));
-            case "google_key_present": return _s.Secret.GoogleKeyPresent();
             case "save_google_key": return SaveGoogleKey(Str(a, 0));
             case "test_google_key": return await TestGoogleKeyAsync(StrN(a, 0));
-            case "cloudflare_key_present": return _s.Secret.CloudflareKeyPresent();
             case "save_cloudflare_key": return SaveCloudflareKey(Str(a, 0));
             case "test_cloudflare_key": return await TestCloudflareKeyAsync(StrN(a, 0), StrN(a, 1));
-            case "openrouter_key_present": return _s.Secret.OpenRouterKeyPresent();
             case "save_openrouter_key": return SaveOpenRouterKey(Str(a, 0));
             case "test_openrouter_key": return await TestOpenRouterKeyAsync(StrN(a, 0));
             case "list_models": return await ListModelsAsync(Str(a, 0), StrN(a, 1));
@@ -148,6 +143,7 @@ public sealed class Bridge
             // ── flags / missions ────────────────────────────────────────────
             case "add_flag": return AddFlag(Str(a, 0), StrN(a, 1));
             case "delete_flag": return DeleteFlag(Str(a, 0));
+            case "rename_flag": return RenameFlag(Str(a, 0), Str(a, 1));
             case "set_session_flag": return SetSessionFlag(Str(a, 0), StrN(a, 1));
 
             // ── CR templates ────────────────────────────────────────────────
@@ -165,7 +161,6 @@ public sealed class Bridge
             case "rollback":
                 if (_s.Session.IsBusy) return Err("busy", L("Enregistrement ou traitement en cours.", "Recording or processing in progress."));
                 Rollback(); return new { ok = true };
-            case "has_backup": return Updater.HasBackup(AppContext.BaseDirectory);
             case "open_help": return OpenHelp(StrN(a, 0));
 
             // ── main-window chrome ───────────────────────────────────────────
@@ -175,7 +170,6 @@ public sealed class Bridge
             case "win_resize": _shell.WinResize(DblOr(a, 0, 800), DblOr(a, 1, 560)); return true;
 
             // ── floating widget ─────────────────────────────────────────────
-            case "widget_close":
             case "widget_hide": _shell.WidgetHide(); return true;
             case "widget_show": return _shell.WidgetShow();
             case "poll_toasts": return _s.Notifier.Drain();
@@ -196,8 +190,7 @@ public sealed class Bridge
     private static bool _keyCache;
     private static DateTime _keyCacheAt = DateTime.MinValue;
 
-    /// <summary>Live state, polled by both pages. Kept cheap on purpose: no file read here
-    /// (the old speakers.jsonl read on every poll fed a field no page displayed).</summary>
+    /// <summary>Live state, polled by both pages. Kept cheap on purpose: no file read here.</summary>
     private object GetState()
     {
         var sm = _s.Session;
@@ -251,13 +244,12 @@ public sealed class Bridge
             autostart = AutoStart.IsEnabled(),
             has_backup = Updater.HasBackup(AppContext.BaseDirectory),
             rec_dir = _s.Paths.RecordingsDir,
-            // Project the WHOLE settings model (snake_case JSON names via [JsonPropertyName],
-            // unknown keys flattened through [JsonExtensionData]). Deriving this from the model
-            // instead of a hand-maintained allow-list is deliberate: the old allow-list silently
-            // dropped keys added later (audio_retention_days, keep_original_wav), so those values
-            // persisted to disk but read back as their default on every restart. Any key the model
-            // knows now round-trips to the front-end automatically.
-            settings = s,
+            teams_names_ready = TeamsNamesFlagSet(),
+            // Project the WHOLE settings model (snake_case JSON names via [JsonPropertyName]).
+            // Deriving this from the model instead of a hand-maintained allow-list is
+            // deliberate: a key added to the model later round-trips to the front-end
+            // automatically instead of reading back as its default.
+            settings = SettingsForPage(s),
             flags = s.Flags.Select(f => new { id = f.Id, name = f.Name, color = f.Color }).ToList(),
             templates = s.CrTemplates.Select(t => new
             {
@@ -270,6 +262,43 @@ public sealed class Bridge
             }).ToList(),
             default_template = s.CrTemplateId,
         };
+    }
+
+    /// <summary>
+    /// Whether Teams can give speaker names: the new Teams only exposes them
+    /// with <see cref="Echo.Teams.TeamsEnvironment.FlagVal"/> in
+    /// <see cref="Echo.Teams.TeamsEnvironment.FlagVar"/>. The user environment is read too, so a
+    /// variable created after Echo started is seen without restarting Echo. Read only.
+    /// </summary>
+    internal static bool TeamsNamesFlagSet(Func<EnvironmentVariableTarget, string?>? read = null)
+    {
+        read ??= t => Environment.GetEnvironmentVariable(Echo.Teams.TeamsEnvironment.FlagVar, t);
+        foreach (var t in new[] { EnvironmentVariableTarget.Process, EnvironmentVariableTarget.User })
+        {
+            string? v;
+            try { v = read(t); } catch { v = null; }
+            if (v?.Contains(Echo.Teams.TeamsEnvironment.FlagVal, StringComparison.OrdinalIgnoreCase) == true) return true;
+        }
+        return false;
+    }
+
+    /// <summary>Settings keys the page never reads and only the native side uses.</summary>
+    internal static readonly string[] NativeOnlySettings = { "update_url", "key_store" };
+
+    /// <summary>
+    /// The settings model as the page receives it: every key the model declares,
+    /// minus <see cref="NativeOnlySettings"/>, and without the unknown keys a settings.json may
+    /// carry ([JsonExtensionData], kept on disk for round-trips). The page only reads declared
+    /// keys, so an unknown key, whatever an older version or a hand edit put there, never needs
+    /// to leave the native side.
+    /// </summary>
+    internal static System.Text.Json.Nodes.JsonObject SettingsForPage(AppSettings s)
+    {
+        var node = JsonSerializer.SerializeToNode(s)!.AsObject();
+        if (s.Extra is not null)
+            foreach (var k in s.Extra.Keys) node.Remove(k);
+        foreach (var k in NativeOnlySettings) node.Remove(k);
+        return node;
     }
 
     // ── sessions ───────────────────────────────────────────────────────────
@@ -339,8 +368,8 @@ public sealed class Bridge
 
     /// <summary>
     /// Rename a speaker in the transcript turn HEADERS only ("[12:34] Participant 1 :" on a
-    /// line of its own). The old plain substring replace also renamed "Participant 12" into
-    /// "Marc2" and rewrote the spoken text wherever the label happened to appear.
+    /// line of its own). A plain substring replace would also turn "Participant 12" into
+    /// "Marc2" and rewrite the spoken text wherever the label appears.
     /// </summary>
     private object RenameSpeaker(string rawPath, string oldName, string newName)
     {
@@ -398,8 +427,8 @@ public sealed class Bridge
         catch (Exception ex) { Log.Error("set_attendee_email", ex); return false; }
     }
 
-    /// <summary>Summary with the key of the CR provider actually selected (it used to take the
-    /// Mistral key whatever cr_provider said). Returns the summary TEXT, read back from its file.</summary>
+    /// <summary>Summary with the key of the selected CR provider. Returns the summary TEXT, read
+    /// back from its file.</summary>
     private async Task<object> GenerateSummaryAsync(string rawPath)
     {
         var path = SessionDir(rawPath);
@@ -485,8 +514,8 @@ public sealed class Bridge
 
     /// <summary>
     /// Import an external audio/video file as a meeting: decode it into a session folder
-    /// (<see cref="Echo.Ai.AudioImport"/>), then run the normal pipeline — transcription, CR
-    /// with the user's default template, summary — exactly like a recorded meeting.
+    /// (<see cref="Echo.Ai.AudioImport"/>), then run the normal pipeline (transcription, CR
+    /// with the user's default template, summary) exactly like a recorded meeting.
     /// </summary>
     private async Task ImportAudioCore(string file, string? lang)
     {
@@ -509,7 +538,9 @@ public sealed class Bridge
             Echo.Ai.AudioImport.WriteMetadata(dir, file, name, start, dur);
             File.Move(tmpWav, SessionLayout.ForWrite(dir, "system.wav"));
             tmpWav = null;
-            Log.Info($"[import] audio {Path.GetFileName(file)} → {Path.GetFileName(dir)} ({dur:F0} s)");
+            // Neutral line: file and meeting names stay out of echo.log; the references
+            // are the ones every other line uses, so a session can be followed across the log.
+            Log.Info($"[import] audio {Echo.Core.Storage.LogRef.File(file)} → session {Echo.Core.Storage.LogRef.Session(dir)} ({dur:F0} s)");
 
             var langOverride = string.IsNullOrWhiteSpace(lang) || lang == "auto" ? null : lang;
             await _s.Session.ProcessAsync(dir, template: null, langOverride, forceTranscribe: true);
@@ -521,17 +552,26 @@ public sealed class Bridge
             // A folder holding nothing usable would show up as an empty meeting: drop it.
             if (dir is not null && Echo.Ai.AudioArchive.FindTrackSource(dir, "system") is null)
                 try { Directory.Delete(dir, recursive: true); } catch { }
-            _s.Notifier.Notify(_s.I18n.T("nf_audio_import_fail").Replace("{name}", Path.GetFileName(file)));
+            // A missing ffmpeg is not the file's fault: say so, the generic message would send
+            // the user looking for another recording.
+            _s.Notifier.Notify(ImportFailureMessage(ex, file, _s.I18n.T));
         }
     }
+
+    /// <summary>Notification shown when an audio import fails: ffmpeg missing, else the generic
+    /// "unreadable file" text with the file name.</summary>
+    internal static string ImportFailureMessage(Exception ex, string file, Func<string, string> t)
+        => ex is Echo.Ai.FfmpegNotFoundException
+            ? t("nf_ffmpeg_missing")
+            : t("nf_audio_import_fail").Replace("{name}", Path.GetFileName(file));
 
     /// <summary>Shared rule with the recorder: "dir", else "dir (2)", "(3)"… (Echo.Core SessionFiles).</summary>
     private static string UniqueDir(string dir) => Echo.Core.Storage.SessionFiles.UniqueDir(dir);
 
     /// <summary>
-    /// Faithful port of <c>_spawn_teams_cr</c>: parse a native Teams transcript (.docx/.vtt),
-    /// build a session folder (meeting.json + a speaker-attributed transcript file in the same
-    /// format <c>transcribe</c> writes), then generate the CR via <see cref="SessionManager"/>
+    /// Parse a native Teams transcript (.docx/.vtt), build a session folder (meeting.json + a
+    /// speaker-attributed transcript file in the same format a recording produces), then
+    /// generate the CR via <see cref="SessionManager"/>
     /// (which skips re-transcription because a transcript already exists).
     /// </summary>
     private async Task ImportTeamsCore(string file, string? crType, string? lang)
@@ -548,8 +588,8 @@ public sealed class Bridge
             var name = string.IsNullOrWhiteSpace(meta.Name) ? Path.GetFileNameWithoutExtension(file) : meta.Name!;
             var atts = AttendeesInOrder(turns);
 
-            // UniqueDir: two imports within the same minute (same name) used to land in, and
-            // overwrite, the same folder.
+            // UniqueDir: two imports within the same minute (same name) get separate folders
+            // instead of overwriting one another.
             var dir = UniqueDir(Path.Combine(_s.Paths.RecordingsDir, _s.Paths.SessionFolderName(DateTime.Now, name, physical: false)));
             Directory.CreateDirectory(dir);
 
@@ -566,7 +606,7 @@ public sealed class Bridge
             File.WriteAllText(SessionLayout.TranscriptPath(dir),
                 ToProcessedText(turns, name, meta.DateStr, atts), new UTF8Encoding(false));
 
-            // cr_type: arg else settings.cr_type; lang: arg else settings (auto → no override) — like Python.
+            // cr_type: arg else settings.cr_type; lang: arg else settings (auto → no override).
             var s = _s.Settings.Current;
             var effectiveType = string.IsNullOrWhiteSpace(crType) ? s.CrType : crType!;
             var baseType = string.Equals(effectiveType, "general", StringComparison.OrdinalIgnoreCase) ? "general" : "detailed";
@@ -578,7 +618,7 @@ public sealed class Bridge
         catch (Exception ex) { Log.Error("import_teams", ex); _s.Notifier.Notify(_s.I18n.T("nf_fail")); }
     }
 
-    /// <summary>Speaker order of first appearance, case-insensitive dedupe (Python <c>attendees</c>).</summary>
+    /// <summary>Speaker order of first appearance, case-insensitive dedupe.</summary>
     private static List<string> AttendeesInOrder(IReadOnlyList<TranscriptTurn> turns)
     {
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -591,7 +631,8 @@ public sealed class Bridge
         return order;
     }
 
-    /// <summary>Same layout as <c>transcribe.write_processed</c> / <c>teams_transcript.to_processed_text</c>.</summary>
+    /// <summary>Transcript text in the layout of a recorded meeting: a header (name, date,
+    /// participants), then one "[MM:SS] Speaker :" turn per block.</summary>
     private static string ToProcessedText(IReadOnlyList<TranscriptTurn> turns, string? name, string? dateStr, IReadOnlyList<string> atts)
     {
         var header = $"{(string.IsNullOrWhiteSpace(name) ? "Reunion" : name)}\n{dateStr ?? ""}\n" +
@@ -612,18 +653,35 @@ public sealed class Bridge
     private bool CaptureNow()
     {
         var sm = _s.Session;
-        string folder = sm.IsRecording && !string.IsNullOrWhiteSpace(sm.SessionDir)
-            ? SessionLayout.CapturesDir(sm.SessionDir!)
-            : Path.Combine(_s.Paths.RecordingsDir, "Captures manuelles");
-        Fire(async () =>
+        // The stop renames the meeting folder with its subject. The folder is held
+        // from the read of its path to the saved file, so a capture taken just before a stop
+        // lands inside the meeting and never recreates the old folder.
+        var hold = sm.HoldSessionFolder();
+        try
         {
-            await Task.Delay(120);   // let a menu/overlay close before grabbing (Python 0.12s)
-            var p = ScreenCapture.CaptureNow(folder, "Capture",
-                windowOnly: _s.Settings.Current.CaptureArea != "screen");
-            _s.Notifier.Notify(_s.I18n.T(p is not null ? "nf_capture_done" : "nf_capture_fail"));
-        });
+            string folder = CaptureFolder(sm.IsRecording, sm.SessionDir, _s.Paths.RecordingsDir);
+            Fire(async () =>
+            {
+                try
+                {
+                    await Task.Delay(120);   // let a menu/overlay close before grabbing
+                    var p = ScreenCapture.CaptureNow(folder, "Capture",
+                        windowOnly: _s.Settings.Current.CaptureArea != "screen");
+                    _s.Notifier.Notify(_s.I18n.T(p is not null ? "nf_capture_done" : "nf_capture_fail"));
+                }
+                finally { hold.Dispose(); }
+            });
+        }
+        catch { hold.Dispose(); throw; }
         return true;
     }
+
+    /// <summary>Where a manual capture goes: the Captures folder of the meeting being recorded,
+    /// else the shared "Captures manuelles" folder.</summary>
+    internal static string CaptureFolder(bool recording, string? sessionDir, string recordingsDir)
+        => recording && !string.IsNullOrWhiteSpace(sessionDir)
+            ? SessionLayout.CapturesDir(sessionDir!)
+            : Path.Combine(recordingsDir, "Captures manuelles");
 
     private object? GetLastCapture()
     {
@@ -673,14 +731,14 @@ public sealed class Bridge
         var path = SessionDir(rawPath);
         if (path is null) return Err("not_found", L("introuvable", "not found"));
         // Frame the moment: ~2.5 s of lead-in and ~2.5 s of tail so the passage is heard in
-        // context (user feedback 2026-07-17), capped so a clip stays a clip.
+        // context, capped so a clip stays a clip.
         double start = Math.Max(0.0, startS - 2.5);
         double dur = Math.Max(1.0, Math.Min(30.0, durS + 5.0));
         string? src = null;
         // The "… - Audio.mp3" mixdown FIRST: it is kept forever, while per-track audio is
-        // purged by the retention policy (seen live: retention=1 day → "audio indisponible"
-        // on any meeting older than a day although the mixdown was right there). Raw tracks
-        // remain as fallbacks for sessions whose mixdown is not built yet.
+        // purged by the retention policy (with a one-day retention, any older meeting would
+        // otherwise have no clip). Raw tracks remain as fallbacks for sessions whose mixdown is
+        // not built yet.
         src = SessionLayout.FindAudio(path)
               ?? new[] { "system.wav", "system.mp3", "mic.wav", "mic.mp3" }
                   .Select(n => SessionLayout.Find(path, n)).FirstOrDefault(File.Exists);
@@ -773,11 +831,26 @@ public sealed class Bridge
                 _s.LastUpdate = info;
                 _s.Notifier.Notify(_s.I18n.T("nf_update_avail").Replace("{v}", info.Version ?? ""));
             }
+            // An update refused on its signature is said, never shown as "up to date".
+            if (SignatureRefusalNotice(_s.I18n, info) is { } refused) _s.Notifier.Notify(refused);
             if (info is null) return new { available = false };
-            return new { available = info.Available, version = info.Version, url = info.Url, notes = info.Notes, sha256 = info.Sha256 };
+            // Only what the page reads: the package address and hash stay native.
+            return new { available = info.Available, version = info.Version };
         }
-        catch (Exception ex) { Log.Error("check_update", ex); return new { available = false, error = ex.Message }; }
+        catch (Exception ex) { Log.Error("check_update", ex); return new { available = false }; }
     }
+
+    /// <summary>
+    /// The text to show when the check that produced <paramref name="info"/> refused an update on
+    /// its signature; null when it did not, or when an update is available. Without
+    /// it the user would read "up to date" while a release is being refused.
+    /// </summary>
+    internal static string? SignatureRefusalNotice(I18n i18n, UpdateInfo? info)
+        => SignatureRefusalNotice(i18n, info, Updater.LastSignatureRefusal);
+
+    /// <summary>Same, with the refusal reason of the check passed in (tests).</summary>
+    internal static string? SignatureRefusalNotice(I18n i18n, UpdateInfo? info, string? refusal)
+        => info is { Available: true } || refusal is null ? null : i18n.T("nf_update_sig_refused");
 
     private void ApplyUpdate() => Fire(async () =>
     {
@@ -785,7 +858,7 @@ public sealed class Bridge
         var info = _s.LastUpdate is { Available: true } ? _s.LastUpdate : Updater.Check(s.UpdateUrl ?? "", EchoConstants.AppVersion);
         if (info is null || !info.Available || string.IsNullOrWhiteSpace(info.Url))
         {
-            _s.Notifier.Notify(_s.I18n.T("nf_update_none"));
+            _s.Notifier.Notify(SignatureRefusalNotice(_s.I18n, info) ?? _s.I18n.T("nf_update_none"));
             return;
         }
         _s.Notifier.Notify(_s.I18n.T("nf_update_dl"));
@@ -818,7 +891,7 @@ public sealed class Bridge
     {
         var dir = _s.Session.SessionDir;
         if (string.IsNullOrWhiteSpace(dir) || !_s.Session.IsRecording) return false;
-        if (!string.IsNullOrEmpty(capture)) text = $"[capture: {capture}] {text}";   // Python parity
+        if (!string.IsNullOrEmpty(capture)) text = $"[capture: {capture}] {text}";
         double? elapsed = withTs ? _s.Session.ElapsedSeconds : null;
         return AppendNote(dir!, text, flagged, elapsed);
     }
@@ -859,33 +932,21 @@ public sealed class Bridge
 
     // ── settings & key ──────────────────────────────────────────────────────
 
-    /// <summary>Every JSON key of <see cref="AppSettings"/>, derived from its [JsonPropertyName]
-    /// attributes. Derived on purpose, never hand-listed: a hand-maintained key list already
-    /// once dropped settings added later (see Bridge.GetMeta).</summary>
-    private static readonly HashSet<string> SettingKeys = typeof(AppSettings).GetProperties()
-        .Select(p => p.GetCustomAttributes(typeof(System.Text.Json.Serialization.JsonPropertyNameAttribute), false)
-                      .OfType<System.Text.Json.Serialization.JsonPropertyNameAttribute>().FirstOrDefault()?.Name)
-        .Where(n => !string.IsNullOrEmpty(n))
-        .Select(n => n!)
-        .ToHashSet(StringComparer.Ordinal);
-
-    /// <summary>Settings the page must never write: where updates come from, the folder every path
-    /// guard is anchored to (changed only through the native folder picker), and internal state.
-    /// A script injected in the page would otherwise widen its reach through them.</summary>
-    private static readonly HashSet<string> NativeOnlyKeys = new(StringComparer.Ordinal)
-    {
-        "update_url", "recordings_dir", "key_store", "setup_done", "models_migration",
-    };
-
+    /// <summary>Every value the page writes is checked natively (<see cref="SettingRules"/>).
+    /// Settings the page must never write (update source, recordings folder, internal state,
+    /// lists with their own methods) have no rule and are refused.</summary>
     private bool SetSetting(string key, JsonElement value)
     {
-        if (string.IsNullOrWhiteSpace(key) || !SettingKeys.Contains(key) || NativeOnlyKeys.Contains(key))
+        var why = SettingRules.Refusal(key ?? "", value,
+            key == "cr_template" ? _s.Settings.Current.CrTemplates.Select(t => t.Id).ToList() : null);
+        if (why is not null)
         {
-            Log.Error($"set_setting: unknown key '{key}' refused");
+            // The key name only, never the value (it can be a personal name or an e-mail).
+            Log.Error($"set_setting: '{(key is { Length: <= 40 } ? key : "?")}' refused ({why})");
             return false;
         }
-        object? boxed = value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined ? null : value;
-        try { _s.Settings.Set(key, boxed); }
+        object? boxed = value;
+        try { _s.Settings.Set(key!, boxed); }
         catch (Exception ex) { Log.Error($"set_setting {key}", ex); return false; }
         if (key is "hotkey" or "hotkey_enabled") Engine.HotkeyManager.Reapply();
         return true;
@@ -899,7 +960,7 @@ public sealed class Bridge
         if (string.IsNullOrWhiteSpace(chosen)) return null;
         if (StoragePaths.IsUnsafeRecordingsRoot(chosen))
         {
-            Log.Info($"pick_recordings_dir refused: {chosen}");
+            Log.Info("pick_recordings_dir refused (unsafe root)");
             _s.Notifier.Notify(L("Choisissez un dossier dédié aux enregistrements (par exemple Documents\\Echo), pas la racine d'un disque, un dossier réseau ou un dossier système.",
                               "Choose a folder dedicated to recordings (for example Documents\\Echo), not a drive root, a network folder or a system folder."));
             return null;
@@ -992,7 +1053,13 @@ public sealed class Bridge
     private async Task<object> TestCloudflareKeyAsync(string? key, string? accountId)
     {
         if (!string.IsNullOrWhiteSpace(accountId) && accountId!.Trim() != (_s.Settings.Current.CloudflareAccountId ?? ""))
+        {
+            // The account id goes into the request URL: same rule as set_setting.
+            if (!SettingRules.IsAccountId(accountId.Trim()))
+                return new { ok = false, msg = L("Identifiant de compte invalide : lettres et chiffres seulement.",
+                                                 "Invalid account id: letters and digits only."), tier = "unknown", cr_model_ok = false };
             _s.Settings.Set("cloudflare_account_id", accountId.Trim());
+        }
         var k = string.IsNullOrWhiteSpace(key) ? _s.Secret.ResolveCloudflareKey() : key!.Trim();
         if (string.IsNullOrWhiteSpace(k))
             return new { ok = false, msg = L("Jeton Cloudflare absent.", "Cloudflare token missing."), tier = "unknown", cr_model_ok = false };
@@ -1126,8 +1193,8 @@ public sealed class Bridge
     private static readonly object ModelCacheGate = new();
     private static readonly Dictionary<string, (DateTime At, IReadOnlyList<Echo.Ai.ModelInfo> Models)> ModelCache = new();
 
-    /// <summary>Pick the FR or EN text according to the UI language (these strings live here
-    /// rather than in strings.json, which belongs to another workstream).</summary>
+    /// <summary>Pick the FR or EN text according to the UI language, for the bridge's own
+    /// messages (they are not in strings.json).</summary>
     private string L(string fr, string en) => _s.I18n.Lang == "en" ? en : fr;
 
     private static string ModelCacheKey(string provider, string apiKey)
@@ -1218,10 +1285,15 @@ public sealed class Bridge
             return new { ok = false, status = 0, msg = L("Aucune clé enregistrée pour ce fournisseur.", "No key stored for this provider.") };
         try
         {
+            // OpenRouter: probe with the same deny-data-collection routing the CR will use.
+            bool deny = p == Echo.Ai.LlmProvider.OpenRouter && _s.Settings.Current.OpenRouterDenyDataCollection;
+            if (deny) client = new Echo.Ai.OpenRouterClient(Http, denyDataCollection: () => true);
             var r = await client.ProbeChatModelAsync(key, model, CancellationToken.None);
             var msg = r.Ok
                 ? L("Modèle disponible.", "Model available.")
-                : StatusMessage(r.Status, r.ServerMessage, model);
+                : deny && r.Status == 404
+                    ? Capitalized(Echo.Ai.OpenRouterApiException.DataPolicyMessage(_s.I18n.Lang, model)) + "."
+                    : StatusMessage(r.Status, r.ServerMessage, model);
             return new { ok = r.Ok, status = r.Status, msg };
         }
         catch (Exception ex)
@@ -1233,10 +1305,10 @@ public sealed class Bridge
 
     /// <summary>
     /// Check a TRANSCRIPTION model for real, by sending it half a second of silence the way a
-    /// recording would be sent. Before this, an unsupported model (Workers AI does not use one
-    /// request format for all its Whisper models) only surfaced as an HTTP 400 once the meeting
-    /// was over and the audio already recorded — 2026-09-18, one hour of meeting lost that way.
-    /// Only Cloudflare needs the live probe: Mistral and Gemini take one request shape.
+    /// recording would be sent, so an unsupported model (Workers AI does not use one request
+    /// format for all its Whisper models) is reported in Settings rather than as an HTTP 400
+    /// once the meeting is over. Only Cloudflare needs the live probe: Mistral and Gemini take
+    /// one request shape.
     /// </summary>
     private async Task<object> ProbeTranscribeModelAsync(string provider, string model)
     {
@@ -1310,6 +1382,8 @@ public sealed class Bridge
         => r.Status == 0 ? (r.ServerMessage ?? L("réseau", "network")) : $"HTTP {r.Status}";
 
     /// <summary>Actionable message for an HTTP status coming from a catalogue / probe call.</summary>
+    private static string Capitalized(string s) => s.Length == 0 ? s : char.ToUpperInvariant(s[0]) + s[1..];
+
     private string StatusMessage(int status, string? serverMessage, string? model)
     {
         var detail = string.IsNullOrWhiteSpace(serverMessage) ? "" : " " + serverMessage!.Trim();
@@ -1331,7 +1405,7 @@ public sealed class Bridge
     // ── business vocabulary (global context_bias.txt + per-mission vocab\<id>.txt) ──
 
     /// <summary>The GLOBAL client lexicon (all missions), alongside settings.json in
-    /// %APPDATA%\Echo. Selected by an empty/null mission id (legacy behaviour). Its contents
+    /// %APPDATA%\Echo. Selected by an empty/null mission id. Its contents
     /// are user-supplied and never redistributed.</summary>
     private string GlobalVocabPath => Path.Combine(_s.Paths.SettingsDir, "context_bias.txt");
 
@@ -1385,7 +1459,7 @@ public sealed class Bridge
             File.WriteAllText(path, text ?? "", new UTF8Encoding(false));
             _s.Vocab.Reload();   // refresh the shared (global) deterministic pass; per-mission files are read fresh per session
             // Parsed feedback for the save toast: what the engine ACTUALLY reads from
-            // this file — a mistyped line (e.g. "->" instead of "=>") shows up as a
+            // this file, so a mistyped line (e.g. "->" instead of "=>") shows up as a
             // missing correction count instead of failing silently.
             var entries = Echo.Ai.Lexicon.LoadEntries(new[] { path });
             return new { ok = true, terms = entries.Count, corrections = entries.Count(e => e.Variants.Count > 0) };
@@ -1435,8 +1509,8 @@ public sealed class Bridge
 
     private bool AddFlag(string name, string? color)
     {
-        name = (name ?? "").Trim();
-        if (name.Length == 0) return false;
+        if (SettingRules.FlagRefusal(name, color) is { } why) { Log.Error($"add_flag refused ({why})"); return false; }
+        name = name.Trim();
         try
         {
             _s.Settings.Update(s => s.Flags.Add(new Flag
@@ -1448,6 +1522,24 @@ public sealed class Bridge
             return true;
         }
         catch (Exception ex) { Log.Error("add_flag", ex); return false; }
+    }
+
+    private bool RenameFlag(string fid, string name)
+    {
+        if (SettingRules.FlagRefusal(name, null) is { } why) { Log.Error($"rename_flag refused ({why})"); return false; }
+        if (!_s.Settings.Current.Flags.Any(f => f.Id == fid)) return false;
+        name = name.Trim();
+        try
+        {
+            // Replace the entry (never mutate a Flag that Current may still share).
+            _s.Settings.Update(s =>
+            {
+                int i = s.Flags.FindIndex(f => f.Id == fid);
+                if (i >= 0) s.Flags[i] = new Flag { Id = fid, Name = name, Color = s.Flags[i].Color };
+            });
+            return true;
+        }
+        catch (Exception ex) { Log.Error("rename_flag", ex); return false; }
     }
 
     private bool DeleteFlag(string fid)
@@ -1537,18 +1629,60 @@ public sealed class Bridge
     }
 
     /// <summary>Canonical form of <paramref name="path"/> when it lies inside the recordings
-    /// folder (the folder itself only if <paramref name="allowRoot"/>); null otherwise.</summary>
+    /// folder (the folder itself only if <paramref name="allowRoot"/>); null otherwise.
+    /// A meeting folder renamed with its subject after the stop is followed first: the
+    /// page may still hold the old path of an open meeting. The containment check comes after.</summary>
     private string? UnderRecordings(string? path, bool allowRoot)
+        => UnderRoot(_s.Paths.RecordingsDir, path is null ? null : SessionFolderRename.ResolveInside(path), allowRoot);
+
+    /// <summary>Canonical form of <paramref name="path"/> when it lies inside
+    /// <paramref name="rootDir"/> (the folder itself only if <paramref name="allowRoot"/>); null
+    /// otherwise. A junction or symbolic link below the root is followed to its final target,
+    /// which must stay inside the root too: a prefix test alone would let a link
+    /// placed in a meeting folder send a delete, a rewrite or a shell open anywhere on disk.</summary>
+    internal static string? UnderRoot(string rootDir, string? path, bool allowRoot)
     {
         if (string.IsNullOrWhiteSpace(path) || path.Contains("://")) return null;
         try
         {
             var full = Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar);
-            var root = Path.GetFullPath(_s.Paths.RecordingsDir).TrimEnd(Path.DirectorySeparatorChar);
+            var root = Path.GetFullPath(rootDir).TrimEnd(Path.DirectorySeparatorChar);
             if (string.Equals(full, root, StringComparison.OrdinalIgnoreCase)) return allowRoot ? full : null;
-            return full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ? full : null;
+            if (!full.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return null;
+            return LinksStayUnder(root, full) ? full : null;
         }
         catch { return null; }
+    }
+
+    /// <summary>Walks <paramref name="full"/> below <paramref name="root"/> one component at a
+    /// time; each link (LinkTarget not null: symbolic link or junction, never a cloud placeholder)
+    /// is resolved to its final target, which must be the root or inside it. The walk then goes on
+    /// from that target. A component that does not exist ends the walk: nothing below it exists.
+    /// https://learn.microsoft.com/en-us/dotnet/api/system.io.filesysteminfo.linktarget
+    /// https://learn.microsoft.com/en-us/dotnet/api/system.io.filesysteminfo.resolvelinktarget
+    /// </summary>
+    private static bool LinksStayUnder(string root, string full)
+    {
+        static bool Inside(string root, string p)
+            => string.Equals(p, root, StringComparison.OrdinalIgnoreCase)
+               || p.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
+
+        var cur = root;
+        foreach (var part in full[(root.Length + 1)..].Split(Path.DirectorySeparatorChar))
+        {
+            cur = Path.Combine(cur, part);
+            FileSystemInfo fi = Directory.Exists(cur) ? new DirectoryInfo(cur) : new FileInfo(cur);
+            if (fi.LinkTarget is null)
+            {
+                if (!fi.Exists) return true;
+                continue;
+            }
+            var target = fi.ResolveLinkTarget(returnFinalTarget: true);
+            if (target is null) return false;
+            cur = Path.GetFullPath(target.FullName).TrimEnd(Path.DirectorySeparatorChar);
+            if (!Inside(root, cur)) return false;
+        }
+        return true;
     }
 
     /// <summary>An existing meeting folder strictly inside the recordings folder, canonical; else null.</summary>
@@ -1571,31 +1705,32 @@ public sealed class Bridge
         ".mp3", ".wav", ".m4a", ".ogg", ".flac", ".png", ".jpg", ".jpeg",
     };
 
-    /// <summary>open_path from the page: an http(s) link, or an existing folder or file of an
-    /// allowed type inside the recordings folder.</summary>
+    /// <summary>True for an address with a scheme other than a local path (http, mailto,
+    /// ms-settings...). The page only ever sends paths to open_path, so an address there can
+    /// only come from an injected script looking for a way out.</summary>
+    internal static bool IsAddress(string? p)
+        => !string.IsNullOrWhiteSpace(p) && Uri.TryCreate(p.Trim(), UriKind.Absolute, out var u) && !u.IsFile;
+
+    /// <summary>open_path from the page: an existing folder or file of an allowed type inside
+    /// the recordings folder. Addresses are refused.</summary>
     private bool OpenUserPath(string p)
     {
         if (string.IsNullOrWhiteSpace(p)) return false;
-        if (Uri.TryCreate(p, UriKind.Absolute, out var u) && !u.IsFile)
+        if (IsAddress(p))
         {
-            if (u.Scheme != Uri.UriSchemeHttp && u.Scheme != Uri.UriSchemeHttps)
-            {
-                Log.Error($"open_path refused (scheme): {u.Scheme}");
-                return false;
-            }
-            ShellOpen(u.AbsoluteUri);
-            return true;
+            Log.Error("open_path refused (address, not a path)");
+            return false;
         }
         var full = UnderRecordings(p, allowRoot: true);
         if (full is null || !(File.Exists(full) || Directory.Exists(full)))
         {
-            Log.Error($"open_path refused (outside the recordings folder or missing): {p}");
+            Log.Error("open_path refused (outside the recordings folder or missing)");
             return false;
         }
         if (full.IndexOf(':', 2) >= 0                                       // alternate data stream
             || File.Exists(full) && !OpenableExtensions.Contains(Path.GetExtension(full)))
         {
-            Log.Error($"open_path refused (file type): {p}");
+            Log.Error($"open_path refused (file type {(File.Exists(full) ? Path.GetExtension(full).ToLowerInvariant() : "stream")})");
             return false;
         }
         ShellOpen(full);
@@ -1607,7 +1742,7 @@ public sealed class Bridge
     {
         if (string.IsNullOrWhiteSpace(p)) return;
         try { Process.Start(new ProcessStartInfo(p) { UseShellExecute = true }); }
-        catch (Exception ex) { Log.Error($"open_path {p}", ex); }
+        catch (Exception ex) { Log.Error("open_path failed", ex); }
     }
 
     /// <summary>Write via a temp file then an atomic rename: a crash mid-write never leaves a
@@ -1687,4 +1822,165 @@ public sealed class Bridge
             _ => def,
         };
     }
+}
+
+/// <summary>
+/// What the page may write through <c>set_setting</c>: one rule per setting, checked
+/// on the native side, so a script running in the page cannot store a value the interface
+/// would never produce (a one-day retention for failed runs, an unknown provider, free text
+/// in a model name that ends up in a request URL). Every key of the settings model has a rule
+/// or is listed in <see cref="NotFromThePage"/>; the tests enforce it, so a setting added later
+/// gets an explicit decision.
+/// </summary>
+internal static class SettingRules
+{
+    /// <summary>Per-track audio of TRANSCRIBED meetings (the mixdown "… - Audio.mp3" is kept
+    /// forever): one day is a legitimate choice. 0 = never delete.</summary>
+    internal const int MinAudioRetentionDays = 1;
+    /// <summary>Audio of meetings WITHOUT a transcript is the only copy: never less than a week.</summary>
+    internal const int MinFailedAudioRetentionDays = 7;
+    internal const int MaxRetentionDays = 3650;
+    internal const int MaxNameLength = 200;
+    internal const int MaxModelLength = 200;
+    internal const int MaxEmailLength = 254;
+
+    internal static readonly string[] TranscriptionProviders = { "mistral", "gemini", "cloudflare" };
+    internal static readonly string[] CrProviders = { "mistral", "gemini", "cloudflare", "openrouter" };
+    internal static readonly string[] AppLangs = { "fr", "en" };
+    internal static readonly string[] ContentLangs = { "auto", "fr", "en", "es", "de" };
+    internal static readonly string[] CrFormats = { "eml", "md", "docx" };
+
+    /// <summary>Settings the page never writes through set_setting: the native-only ones (update
+    /// source, recordings folder, internal state) and the lists that have their own checked
+    /// methods (save_template, add_flag, ...), which set_setting would replace wholesale.</summary>
+    internal static readonly HashSet<string> NotFromThePage = new(StringComparer.Ordinal)
+    {
+        "update_url", "recordings_dir", "key_store", "setup_done", "models_migration",
+        "cr_templates", "flags",
+    };
+
+    // Model ids end up in request paths (Cloudflare, Gemini): no "..", no leading or doubled "/".
+    private static readonly Regex ModelId = new(@"^(?!.*\.\.)(?!/)(?!.*//)[A-Za-z0-9@/._:+\-]{1,200}$", RegexOptions.CultureInvariant);
+    private static readonly Regex HotkeyCombo = new(@"^(?:(?:Ctrl|Alt|Shift|Win)\+){1,4}(?:[A-Z0-9]|F[1-9]|F1[0-9]|F2[0-4]|Space)$", RegexOptions.CultureInvariant);
+    private static readonly Regex AccountId = new(@"^[A-Za-z0-9]{0,64}$", RegexOptions.CultureInvariant);
+    private static readonly Regex VersionText = new(@"^[0-9A-Za-z.+\-]{0,32}$", RegexOptions.CultureInvariant);
+    private static readonly Regex EmailText = new(@"^(?:|[^\s@<>""]{1,64}@[^\s@<>""]{1,189})$", RegexOptions.CultureInvariant);
+    private static readonly Regex Word = new(@"^[a-z_]{1,32}$", RegexOptions.CultureInvariant);
+    private static readonly Regex TemplateId = new(@"^[A-Za-z0-9_\-]{1,64}$", RegexOptions.CultureInvariant);
+
+    private static readonly Dictionary<string, Func<JsonElement, string?>> Rules = Build();
+
+    /// <summary>Settings the page may write (each with its rule).</summary>
+    internal static IReadOnlyCollection<string> Keys => Rules.Keys;
+
+    /// <summary>Why <paramref name="value"/> must not be stored under <paramref name="key"/>, or
+    /// null when it is acceptable. <paramref name="templateIds"/>: the existing CR templates,
+    /// checked for <c>cr_template</c> when given.</summary>
+    internal static string? Refusal(string key, JsonElement value, IEnumerable<string>? templateIds = null)
+    {
+        if (string.IsNullOrEmpty(key) || !Rules.TryGetValue(key, out var rule)) return "not writable from the page";
+        if (rule(value) is { } why) return why;
+        if (key == "cr_template" && templateIds is not null && !templateIds.Contains(value.GetString()))
+            return "unknown template";
+        return null;
+    }
+
+    private static Dictionary<string, Func<JsonElement, string?>> Build()
+    {
+        var r = new Dictionary<string, Func<JsonElement, string?>>(StringComparer.Ordinal);
+        foreach (var k in new[]
+                 {
+                     "auto_detect", "auto_transcribe", "auto_minutes", "update_auto", "autostart",
+                     "postprocess_llm", "auto_fallback_provider", "auto_screenshot", "capture_button",
+                     "keep_original_wav", "auto_record", "hotkey_enabled", "openrouter_deny_data_collection",
+                 })
+            r[k] = Bool;
+        r["audio_retention_days"] = v => Days(v, MinAudioRetentionDays);
+        r["failed_audio_retention_days"] = v => Days(v, MinFailedAudioRetentionDays);
+        r["auto_stop_grace_s"] = v => Int(v, 0, 3600);
+        r["app_lang"] = v => OneOf(v, AppLangs);
+        r["cr_lang"] = v => OneOf(v, ContentLangs);
+        r["cr_out_lang"] = v => OneOf(v, ContentLangs);
+        r["transcription_lang"] = v => OneOf(v, ContentLangs);
+        r["transcription_provider"] = v => OneOf(v, TranscriptionProviders);
+        r["cr_provider"] = v => OneOf(v, CrProviders);
+        r["cr_type"] = v => OneOf(v, "detailed", "general");
+        r["capture_area"] = v => OneOf(v, "teams", "screen");
+        r["ui_theme"] = v => OneOf(v, "", "system", "light", "dark");
+        r["capture_mode"] = v => Text(v, 32, Word);
+        r["cr_formats"] = Formats;
+        r["capture_button_pos"] = Position;
+        foreach (var k in new[]
+                 {
+                     "postprocess_model", "mistral_cr_model", "mistral_transcribe_model", "gemini_transcribe_model",
+                     "gemini_cr_model", "cloudflare_transcribe_model", "cloudflare_cr_model", "openrouter_cr_model",
+                 })
+            r[k] = v => Text(v, MaxModelLength, ModelId);
+        r["cloudflare_account_id"] = v => Text(v, 64, AccountId);
+        r["user_name"] = v => Text(v, MaxNameLength, null);
+        r["user_email"] = v => Text(v, MaxEmailLength, EmailText);
+        r["hotkey"] = v => Text(v, 40, HotkeyCombo);
+        r["last_seen_version"] = v => Text(v, 32, VersionText);
+        r["cr_template"] = v => Text(v, 64, TemplateId);
+        return r;
+    }
+
+    /// <summary>The Cloudflare account id goes into the request URL: alphanumeric only.</summary>
+    internal static bool IsAccountId(string? s) => AccountId.IsMatch(s ?? "");
+
+    private static readonly Regex FlagColorText = new(@"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$", RegexOptions.CultureInvariant);
+
+    /// <summary>A folder colour is written into a style attribute: hex notation only.</summary>
+    internal static bool IsFlagColor(string? s) => FlagColorText.IsMatch(s ?? "");
+
+    /// <summary>Why add_flag refuses a folder, or null. Flags cannot go through set_setting,
+    /// so their shape is checked here.</summary>
+    internal static string? FlagRefusal(string? name, string? color)
+    {
+        var n = (name ?? "").Trim();
+        if (n.Length == 0) return "empty name";
+        if (n.Length > MaxNameLength) return $"name longer than {MaxNameLength} characters";
+        if (n.Any(char.IsControl)) return "control character in the name";
+        if (!string.IsNullOrWhiteSpace(color) && !IsFlagColor(color)) return "colour is not #rgb or #rrggbb";
+        return null;
+    }
+
+    private static string? Bool(JsonElement v)
+        => v.ValueKind is JsonValueKind.True or JsonValueKind.False ? null : "boolean expected";
+
+    private static string? Int(JsonElement v, int min, int max)
+        => v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) && n >= min && n <= max
+            ? null : $"integer between {min} and {max} expected";
+
+    private static string? Days(JsonElement v, int min)
+        => v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) && (n == 0 || n >= min && n <= MaxRetentionDays)
+            ? null : $"0 or {min} to {MaxRetentionDays} days expected";
+
+    private static string? OneOf(JsonElement v, params string[] allowed)
+        => v.ValueKind == JsonValueKind.String && allowed.Contains(v.GetString(), StringComparer.Ordinal)
+            ? null : "value outside the allowed list";
+
+    private static string? Text(JsonElement v, int max, Regex? shape)
+    {
+        if (v.ValueKind != JsonValueKind.String) return "text expected";
+        var s = v.GetString() ?? "";
+        if (s.Length > max) return $"longer than {max} characters";
+        if (s.Any(char.IsControl)) return "control character";
+        if (shape is not null && !shape.IsMatch(s)) return "unexpected format";
+        return null;
+    }
+
+    private static string? Formats(JsonElement v)
+    {
+        if (v.ValueKind != JsonValueKind.Array) return "list expected";
+        var items = v.EnumerateArray().ToList();
+        if (items.Count == 0 || items.Count > CrFormats.Length) return "one to three formats expected";
+        if (items.Any(i => i.ValueKind != JsonValueKind.String || !CrFormats.Contains(i.GetString()))) return "unknown format";
+        return items.Select(i => i.GetString()).Distinct().Count() == items.Count ? null : "duplicate format";
+    }
+
+    private static string? Position(JsonElement v)
+        => v.ValueKind == JsonValueKind.Array && v.GetArrayLength() == 2
+           && v.EnumerateArray().All(i => i.ValueKind == JsonValueKind.Number && i.TryGetInt32(out var n) && Math.Abs(n) <= 100_000)
+            ? null : "two coordinates expected";
 }

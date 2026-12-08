@@ -52,7 +52,10 @@ keys and meetings are kept. To uninstall: **Windows Settings > Apps > Installed 
 - **Sun / moon**: switches between light and dark theme. The full setting, with "System", is in
   Settings > General.
 - **The close button** does not quit Echo. The app keeps running in the **notification area**, near
-  the clock, and keeps watching your meetings. Click its icon to reopen the window.
+  the clock, and keeps watching your meetings. Double-click its icon to reopen the window, or launch
+  Echo again from the Start menu: the running window comes back to the front.
+- **Right-click the Echo icon**: "Open Echo", "Show the widget", "Start recording" or "Stop and
+  process", "Quit". While recording, the icon carries a **red dot**.
 
 **Sidebar**
 
@@ -108,7 +111,7 @@ follows the content.
 |---|---|
 | **Pin** | Keeps the widget on top (the default). Click again to let it go behind other windows. |
 | **Fold into rail** | Folds the widget into a thin vertical bar. Handy when you share your screen. |
-| **Hide** | Hides the widget. Recording goes on. The "Widget" button of the home banner brings it back. |
+| **Hide** | Hides the widget. Recording goes on. To bring it back: right-click the Echo icon near the clock > "Show the widget", or the "Widget" button of the home banner. |
 
 **Notes and last capture**
 
@@ -279,8 +282,9 @@ Echo sends the audio to transcribe and the text to summarise to the AI provider 
   works.
 - Models with the **Free** tag run on the provider's free offer. Turn on **"Show model details"** to
   see and change the model used for each task.
-- **Automatic fallback** (on by default): if a provider is saturated or refuses the model, Echo
-  switches to the other provider whose key is set.
+- **Automatic fallback** (off by default since 5.10): turned on in **Settings > Providers**, Echo
+  switches to the other provider whose key is set when the first one is saturated or refuses the
+  model. Off, a meeting never leaves the provider you chose: it waits and Echo retries.
 - Tip: set up two providers (for example Mistral and Cloudflare). If one fails, the other takes over.
 
 Prices, limits and screens of these services change often. The steps below were checked on
@@ -330,7 +334,7 @@ Use a key from the API console. A key made for other Mistral products (for examp
 |---|---|---|
 | 401 | Key wrong, revoked or expired | Create a new key and paste it again. |
 | 402 | Payment needed | Add a payment method in the console, or use another provider. |
-| 429 | Too many requests, or quota reached | Wait. Echo retries, then falls back to the other provider. |
+| 429 | Too many requests, or quota reached | Wait. Echo retries; with automatic fallback on, it then switches to the other provider. |
 | 429 with "0 requests per minute" | Model not in your plan | Choose a model with the **Free** tag. Echo does it by itself. |
 
 <a id="cloudflare"></a>
@@ -420,7 +424,7 @@ did not give you the right permissions. Ask them, or use a personal account.
 | Error | Meaning | What to do |
 |---|---|---|
 | 400 / 403 | Key invalid or not allowed for the Gemini API | Check the key restrictions, or create a new key. |
-| 429 | Project quota reached | Wait for the reset, or switch the engine. Echo falls back by itself. |
+| 429 | Project quota reached | Wait for the reset, or switch the engine. With automatic fallback on, Echo switches by itself. |
 
 <a id="openrouter"></a>
 
@@ -449,13 +453,17 @@ Cloudflare or Gemini for transcription.
 Some free models run on providers that may keep or use your prompts. You choose what you accept in
 [openrouter.ai/settings/privacy](https://openrouter.ai/settings/privacy).
 
+Echo can also ask OpenRouter to use only providers that do not collect your data: **Settings >
+Providers > "OpenRouter: deny data collection"** (off by default). Some models, free ones
+included, may then have no provider left: Echo says so.
+
 **Common errors**
 
 | Error | Meaning | What to do |
 |---|---|---|
 | 503 or "No endpoints found matching your data policy" | Your privacy settings block every endpoint of this free model | In openrouter.ai/settings/privacy, allow free endpoints that may train on data, or pick another model. |
 | 402 | Negative balance (even for `:free` models) | Add credits, or use another provider. |
-| 429 | Per-minute or per-day quota reached | Wait. Echo retries, then falls back to the other provider. |
+| 429 | Per-minute or per-day quota reached | Wait. Echo retries; with automatic fallback on, it then switches to the other provider. |
 
 <a id="troubleshooting"></a>
 
@@ -466,7 +474,8 @@ Some free models run on providers that may keep or use your prompts. You choose 
 - **Transcription fails.** Check the key (Settings > Providers > **"Test"**) and your quota with the
   provider. The details are in `echo.log`, in `%LOCALAPPDATA%\Echo`.
 - **Saturated (429).** The key hit its limit or the service is busy. Echo retries
-  for about two minutes, switches to the other provider if its key is set, then marks the meeting
+  for about two minutes, switches to the other provider if automatic fallback is on and its key is
+  set, then marks the meeting
   "Waiting for API" and retries after 10, 30 and 60 minutes. A transcript already produced is never
   lost.
 - **"Model unavailable on this key's tier" (403).** Your key cannot use that model. In
@@ -479,12 +488,15 @@ Some free models run on providers that may keep or use your prompts. You choose 
 - **Disk space.** Settings > Storage shows what your recordings weigh. One hour of meeting weighs
   about 1 GB while recording, then the audio is archived to MP3. **"Clean up"** applies the
   retention rules now. Transcripts, minutes, notes and the listening MP3 are never deleted.
-- **"A recording is already running".** One recording at a time. If the widget is gone, use the
-  keyboard shortcut or the icon near the clock to stop.
+- **"A recording is already running".** One recording at a time. If the widget is gone, right-click
+  the Echo icon near the clock: "Show the widget" brings it back, "Stop and process" stops the
+  recording. The keyboard shortcut works too.
 - **"Interrupted recording(s) recovered".** At startup, Echo repairs meetings that were not stopped
   cleanly (PC shut down, app closed). They show in the list, ready to transcribe.
-- **No speaker names.** Echo sets the Teams option it needs on first launch. Then **fully quit Teams
-  once** (right-click the Teams icon > Quit) and open it again.
+- **No speaker names.** The new Teams only gives speaker names when the Windows environment
+  variable `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` holds `--force-renderer-accessibility`.
+  **Settings > Recording > "Teams speaker names"** says whether it is on and how to create it.
+  Then **fully quit Teams once** (right-click the Teams icon > Quit) and open it again.
 - **Attendees not detected (compact view).** When the meeting is shrunk to the **small floating
   tile**, Teams shows neither attendees nor who is speaking. Keep the **meeting window large**, at
   least from time to time. Echo warns you and picks the names up when you enlarge it.
@@ -492,10 +504,13 @@ Some free models run on providers that may keep or use your prompts. You choose 
   goes on with the microphone only.
 - **Your voice is missing.** Check that the right **microphone** was Windows' default device, and
   that Teams was not using it exclusively. The audio is kept: "Re-run transcription" tries again.
-- **The widget disappeared.** It was hidden or folded. The **Widget** button of the home banner
-  brings it back during a recording.
+- **The widget disappeared.** It was hidden, it went behind other windows, or it stayed on a screen
+  that was unplugged. Right-click the Echo icon near the clock > **"Show the widget"**: it comes back
+  to the front, always at the same place, bottom right of the screen, just above the clock. You
+  can then drag it elsewhere. The **Widget** button of the home banner and a right-click
+  on Echo in the taskbar do the same.
 - **The window disappeared.** Echo still runs in the **notification area** (the "show hidden icons"
-  arrow). Click its icon.
+  arrow). Double-click its icon, or launch Echo again from the Start menu.
 - **Updates.** Echo checks GitHub for a new version at startup and offers it (Settings > General >
   "Check on startup"). **"Check now"** checks right away. If something goes wrong after an update,
   **"Previous version"** restores the old install.

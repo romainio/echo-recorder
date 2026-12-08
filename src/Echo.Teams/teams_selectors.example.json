@@ -16,7 +16,7 @@
   "MaxDepth": 45,
   "NodeCap": 25000,
 
-  "//3": "TreeView: 'raw' (default, = lib Python uiautomation) ou 'control'. GARDER 'raw' :",
-  "//4": "la vue Control expose un arbre Teams elague (tuiles vides => locuteurs/roster VIDES).",
+  "//3": "TreeView: 'raw' (default) or 'control'. Keep 'raw': the Control view exposes a pruned",
+  "//4": "Teams tree (empty tiles, so no speakers and no roster).",
   "TreeView": "raw"
 }

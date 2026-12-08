@@ -9,7 +9,7 @@ using Echo.Core.Storage;
 namespace Echo.Ai;
 
 /// <summary>
-/// "Relancer la transcription" on a session whose audio (mic/system tracks AND the shareable
+/// Thrown when re-transcribing a session whose audio (mic/system tracks AND the shareable
 /// mixdown) has been deleted by the retention policy. Not a pipeline failure: the transcript,
 /// CR and summary already on disk stay valid, so the orchestrator should report it without
 /// flagging the session in error. Derives from <see cref="InvalidOperationException"/> so the
@@ -30,9 +30,8 @@ public sealed class AudioPurgedException : InvalidOperationException
 }
 
 /// <summary>
-/// Transcribes a session's tracks with Voxtral and merges Teams diarisation
-/// (port of <c>transcribe.py</c>). Each track (mic = local, system = remote) is
-/// transcribed SEPARATELY; segments are placed on a shared timeline, attributed
+/// Transcribes a session's tracks with Voxtral and merges Teams diarisation. Each track
+/// (mic = local, system = remote) is transcribed SEPARATELY; segments are placed on a shared timeline, attributed
 /// per-segment via the Teams UIA timeline (speakers.jsonl) with track-origin and
 /// Voxtral speaker-id fallbacks, then written raw and processed.
 /// </summary>
@@ -42,8 +41,7 @@ public sealed class Transcriber : ITranscriber
     private const string EnvVoxtralModel = "VOXTRAL_MODEL";
 
     /// <summary>Safety-net threshold: share of mic-track duration duplicating the
-    /// system track above which we note that echo was detected without AEC
-    /// (parity with transcribe.ECHO_TEXT_THR).</summary>
+    /// system track above which we note that echo was detected without AEC.</summary>
     private const double EchoTextThr = 0.40;
 
     /// <summary>Unattributed speech (Whisper: no diarisation, no Teams names) is cut into a new
@@ -104,16 +102,16 @@ public sealed class Transcriber : ITranscriber
     }
 
     /// <summary>Chat backend + model for the LLM postprocess (follows the CR provider).</summary>
-    private (IChatClient Client, string Model) ResolvePostprocessChat(AppSettings s)
+    private (IChatClient Client, string Model, string Provider) ResolvePostprocessChat(AppSettings s)
     {
         var p = LlmProvider.Normalize(s.CrProvider);
         if (p == LlmProvider.Gemini && _geminiChat is not null)
-            return (_geminiChat, LlmProvider.NonEmpty(s.GeminiCrModel, EchoConstants.DefaultGeminiCrModel));
+            return (_geminiChat, LlmProvider.NonEmpty(s.GeminiCrModel, EchoConstants.DefaultGeminiCrModel), p);
         if (p == LlmProvider.Cloudflare && _cloudflareChat is not null)
-            return (_cloudflareChat, LlmProvider.NonEmpty(s.CloudflareCrModel, EchoConstants.DefaultCloudflareCrModel));
+            return (_cloudflareChat, LlmProvider.NonEmpty(s.CloudflareCrModel, EchoConstants.DefaultCloudflareCrModel), p);
         if (p == LlmProvider.OpenRouter && _openRouterChat is not null)
-            return (_openRouterChat, LlmProvider.NonEmpty(s.OpenRouterCrModel, EchoConstants.DefaultOpenRouterCrModel));
-        return (_chat, string.IsNullOrWhiteSpace(s.PostprocessModel) ? Postprocess.DefaultModel : s.PostprocessModel);
+            return (_openRouterChat, LlmProvider.NonEmpty(s.OpenRouterCrModel, EchoConstants.DefaultOpenRouterCrModel), p);
+        return (_chat, string.IsNullOrWhiteSpace(s.PostprocessModel) ? Postprocess.DefaultModel : s.PostprocessModel, LlmProvider.Mistral);
     }
 
     /// <summary>A working segment on the shared timeline (mutable during the pipeline).</summary>
@@ -156,7 +154,7 @@ public sealed class Transcriber : ITranscriber
 
         // A caller-supplied bias (SessionManager pre-builds the generic global+system one) is
         // honoured, but the per-mission terms AND the meeting's participants are always layered
-        // on top (the pre-built bias carries no name, so the roster never reached the engine);
+        // on top (the pre-built bias carries no names, so the roster is added here);
         // with no caller bias we build the full list, names included.
         var contextBias = request.ContextBias is { Count: > 0 }
             ? vocab.LayerSessionBias(request.ContextBias, attendees)
@@ -203,10 +201,9 @@ public sealed class Transcriber : ITranscriber
                 + (attendees.Count > 0 ? $" (dont {Math.Min(attendees.Count, 40)} participant(s))" : "") + ".");
         bool useSplit = tracks.Count == 2;
 
-        // Human-shareable MP3 mixdown of the present tracks (parity with transcribe.py
-        // make_share_mp3). No effect on the per-track transcription; ffmpeg-absent is a
-        // logged skip, never a crash. Deliberate v2 divergence: NOT regenerated when it
-        // already exists — the tracks never change after the meeting, and on a
+        // Human-shareable MP3 mixdown of the present tracks. No effect on the per-track
+        // transcription; ffmpeg-absent is a logged skip, never a crash. It is NOT regenerated
+        // when it already exists: the tracks never change after the meeting, and on a
         // re-transcription from archived MP3s a re-mix would only add generation loss.
         var shareMp3 = SessionLayout.AudioPath(sd);
         if (!fromMixdown && !File.Exists(shareMp3))
@@ -224,8 +221,8 @@ public sealed class Transcriber : ITranscriber
 
             // Text-level echo dedup: drop mic-track segments that duplicate system-track
             // content (loudspeaker echo picked up by the microphone, no-headset case).
-            // The acoustic AEC (livekit) is a stub, so — exactly like Python when livekit
-            // is absent — we always fall back to text dedup, at the merge stage.
+            // The acoustic AEC (livekit) is a stub, so text dedup at the merge stage is
+            // always used.
             var echo = EchoAnalysis(merged);
             var echoIdx = echo.EchoIndices;
             if (echoIdx.Count > 0)
@@ -257,8 +254,8 @@ public sealed class Transcriber : ITranscriber
         {
             // Single-track (imported file, physical / mic-only, mixdown): one transcription.
             // Teams names when the UIA timeline has them, else the engine's diarisation
-            // ("Participant 1..N"); before, an import without speakers.jsonl came out as ONE
-            // "Unknown" block although Voxtral had told 4 speakers apart.
+            // ("Participant 1..N"), so an import without speakers.jsonl still separates the
+            // speakers instead of producing one "Unknown" block.
             merged = await TranscribeTracks(transcribeClient, sd, request.ApiKey, tracks, model, contextBias, trim: true, startEpoch, raw, infos, log, ct);
             foreach (var s in merged) s.Origin ??= "remote";
             attributed = AttributeSingle(merged, intervals);
@@ -276,8 +273,8 @@ public sealed class Transcriber : ITranscriber
         var rawPath = WriteRaw(sd, merged, raw, infos);
 
         // Post-transcription correction (only affects the Processed Transcript):
-        // deterministic lexicon pass (always) then optional guarded LLM pass
-        // (postprocess.py). Uses the SESSION-SCOPED vocab so per-mission terms correct too.
+        // deterministic lexicon pass (always) then optional guarded LLM pass.
+        // Uses the SESSION-SCOPED vocab so per-mission terms correct too.
         // Robust: never throws to break the pipeline.
         await ApplyPostprocess(sd, request, vocab, attributed, meetingName, attendees, log, ct);
 
@@ -287,7 +284,7 @@ public sealed class Transcriber : ITranscriber
         // Disk housekeeping, only on FULL SUCCESS (transcript written): drop the
         // regenerable _16k intermediates, and unless the user opted to keep the raw
         // WAVs, archive each track to a verified 16 kHz mono MP3 (~-95 % disk).
-        // Never throws — a cleanup hiccup must not fail a finished transcription.
+        // Never throws: a cleanup hiccup must not fail a finished transcription.
         try
         {
             void Report(string m) => log?.Report(m);
@@ -318,7 +315,7 @@ public sealed class Transcriber : ITranscriber
         var outp = new List<Track>();
         foreach (var (tag, label) in new[] { ("mic", "local"), ("system", "remote") })
         {
-            // {tag}.wav, or the {tag}.mp3 archive once the WAV has been compressed —
+            // {tag}.wav, or the {tag}.mp3 archive once the WAV has been compressed;
             // ffmpeg (which does all the prep work) decodes MP3 natively.
             var src = AudioArchive.FindTrackSource(sd, tag);
             var meta = LoadJson(SessionLayout.Find(sd, $"{tag}.json"));
@@ -362,7 +359,7 @@ public sealed class Transcriber : ITranscriber
             double offset = startEpoch is { } se ? tk.T0Epoch - se : 0.0;
             var prep = PrepareTrackFn(tk.Wav, SessionLayout.EnsureHidden(sd), tk.Tag, trim, ct);
             // Per-track prep info (transcript.json {infos} field), collected for every
-            // track including silent ones, mirroring audio_prep.prepare_track's `info`.
+            // track including silent ones.
             infos[tk.Tag] = new { duration = prep.Duration, trimmed = prep.Trimmed, kept = prep.Kept, removed = prep.Removed };
             if (prep.WavPath is null)
             {
@@ -614,8 +611,8 @@ public sealed class Transcriber : ITranscriber
         return (top.Value >= minOverlap && top.Value >= dominance * total) ? top.Key : null;
     }
 
-    /// <summary>STABLE sort by start (untimed last). List.Sort is unstable: segments with equal
-    /// or missing starts came out in an arbitrary order across pieces and runs. Ties keep the
+    /// <summary>STABLE sort by start (untimed last). List.Sort is unstable and would order
+    /// equal or missing starts arbitrarily across pieces and runs. Ties keep the
     /// production order (track, then piece, then segment).</summary>
     private static List<Seg> SortByStart(List<Seg> segs)
         => segs.Select((s, i) => (s, i))
@@ -628,8 +625,8 @@ public sealed class Transcriber : ITranscriber
     // ── post-transcription correction (deterministic + guarded LLM) ─────────────
 
     /// <summary>Run the postprocess pass over the attributed segments in place:
-    /// deterministic lexicon correction (always) then optional guarded LLM correction
-    /// (postprocess.py). Never throws; on any failure it falls back to at least the
+    /// deterministic lexicon correction (always) then optional guarded LLM correction.
+    /// Never throws; on any failure it falls back to at least the
     /// deterministic pass so the Processed Transcript is still corrected.</summary>
     private async Task ApplyPostprocess(
         string sd, TranscriptionRequest request, Vocabulary vocab, List<Seg> attributed, string meetingName,
@@ -640,8 +637,12 @@ public sealed class Transcriber : ITranscriber
             var rawTexts = attributed.Select(s => s.Text).ToList();
             // The LLM postprocess follows the CR provider (it is a chat cleanup), which may
             // differ from the transcription provider, hence its own key (ChatApiKey) and model.
-            var (chatClient, ppModel) = ResolvePostprocessChat(request.Settings);
-            var chatKey = string.IsNullOrEmpty(request.ChatApiKey) ? request.ApiKey : request.ChatApiKey!;
+            var (chatClient, ppModel, ppProvider) = ResolvePostprocessChat(request.Settings);
+            // The transcription key may stand in for a missing chat key ONLY when both passes
+            // go to the same provider: a key is never sent to another provider's API.
+            var chatKey = !string.IsNullOrEmpty(request.ChatApiKey) ? request.ChatApiKey!
+                : ppProvider == ResolveTranscribe(request.Settings).Provider ? request.ApiKey
+                : null;
             ChatFunc? chat = string.IsNullOrEmpty(chatKey)
                 ? null
                 : (msgs, c) => chatClient.ChatCompleteAsync(chatKey, ppModel, msgs, temperature: 0.0, jsonObject: true, c);
@@ -664,7 +665,7 @@ public sealed class Transcriber : ITranscriber
         }
     }
 
-    // ── text-level echo dedup (transcribe.echo_analysis) ────────────────────────
+    // ── text-level echo dedup ───────────────────────────────────────────────────
 
     /// <summary>Analyse <paramref name="merged"/> for microphone echo and return the
     /// SET OF MERGED-LIST INDICES to drop (plus the echo duration share).</summary>
@@ -676,8 +677,8 @@ public sealed class Transcriber : ITranscriber
 
     // ── outputs ─────────────────────────────────────────────────────────────────
 
-    /// <summary>"MM:SS" below one hour, "H:MM:SS" from 3600 s on. The old minutes-only form
-    /// wrote "125:30" for a 2 h meeting, which the CR (ts validation) and the UI rejected.</summary>
+    /// <summary>"MM:SS" below one hour, "H:MM:SS" from 3600 s on. A minutes-only form such as
+    /// "125:30" for a 2 h meeting is rejected by the CR (ts validation) and the UI.</summary>
     internal static string FmtTs(double? sec)
     {
         if (sec is null) return "??:??";
@@ -701,8 +702,8 @@ public sealed class Transcriber : ITranscriber
 
     private string WriteRaw(string sd, List<Seg> merged, Dictionary<string, string> raw, Dictionary<string, object> infos)
     {
-        // transcript.json {infos, raw, merged}: debug/audit (per-track prep info + raw
-        // per-track Voxtral dumps + merged segments), same key order as Python write_raw.
+        // transcript.json {infos, raw, merged}: debugging and traceability (per-track prep
+        // info + raw per-track Voxtral dumps + merged segments), fixed key order.
         var rawObjects = new Dictionary<string, JsonElement>();
         foreach (var (tag, json) in raw)
         {
@@ -718,7 +719,7 @@ public sealed class Transcriber : ITranscriber
         File.WriteAllText(SessionLayout.ForWrite(sd, SessionLayout.TranscriptJson), JsonSerializer.Serialize(payload, opts), new UTF8Encoding(false));
 
         var text = string.Join(" ", merged.Where(s => !string.IsNullOrEmpty(s.Text)).Select(s => s.Text)).Trim();
-        // Raw text out of sight: the visible "<Titre> - Transcript.txt" is the corrected one.
+        // Raw text out of sight: the visible "<Title> - Transcript.txt" is the corrected one.
         var rawTxt = SessionLayout.ForWrite(sd, SessionLayout.RawTranscript);
         File.WriteAllText(rawTxt, text + "\n", new UTF8Encoding(false));
         return rawTxt;
@@ -779,7 +780,7 @@ public sealed class Transcriber : ITranscriber
         var names = new HashSet<string>();
         if (!File.Exists(path)) return Array.Empty<string>();
         // FileShare.ReadWrite: a still-open writer (live capture of this very session) must
-        // not turn the read into an IOException (seen 2026-09-16 13:27).
+        // not turn the read into an IOException.
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
         using var rd = new StreamReader(fs);
         for (string? line; (line = rd.ReadLine()) is not null;)

@@ -11,35 +11,40 @@ public sealed record TrackPrep(
     double Duration, double Kept, double Removed, bool Trimmed);
 
 /// <summary>
-/// Per-track audio preparation for Voxtral (port of <c>audio_prep.py</c>). Shells
-/// out to ffmpeg for resample (16 kHz mono, soxr precision 28) and silence
-/// detection, and trims silence in pure C# by slicing PCM frames. The
-/// timestamp-remap maths (<see cref="BuildMapping"/>/<see cref="RemapTime"/>) and
-/// the speech-interval complement are ported exactly, they underpin attribution.
+/// Per-track audio preparation for Voxtral. Shells out to ffmpeg for resample
+/// (16 kHz mono, soxr precision 28) and silence detection, and trims silence in
+/// pure C# by slicing PCM frames. The timestamp-remap maths
+/// (<see cref="BuildMapping"/>/<see cref="RemapTime"/>) and the speech-interval
+/// complement underpin speaker attribution.
 /// Every ffmpeg call goes through <see cref="Ffmpeg.Run"/> (timeout + kill + async stderr).
 /// </summary>
 public static class AudioPrep
 {
-    /// <summary>ffmpeg executable (expected on PATH, like the Python app).</summary>
+    /// <summary>ffmpeg executable name or absolute path (see <see cref="ResolveFfmpeg()"/>).</summary>
     public static string FfmpegExe { get; set; } = "ffmpeg";
 
     /// <summary>
     /// Resolve the ffmpeg executable: an explicit existing <see cref="FfmpegExe"/>
     /// path wins; otherwise a bundled <c>&lt;appdir&gt;\bin\ffmpeg.exe</c> if present;
-    /// otherwise the first ffmpeg.exe of PATH, as an absolute path (a bare name would also be
-    /// searched in the current directory).
+    /// otherwise the first ffmpeg.exe of PATH, as an absolute path. Never a bare name: Windows
+    /// would also look for it in the current directory, so a stray ffmpeg.exe there would run.
     /// </summary>
-    public static string ResolveFfmpeg()
+    /// <exception cref="FfmpegNotFoundException">No ffmpeg.exe was found.</exception>
+    public static string ResolveFfmpeg() =>
+        ResolveFfmpeg(AppContext.BaseDirectory, Environment.GetEnvironmentVariable("PATH"));
+
+    internal static string ResolveFfmpeg(string appDir, string? pathVar)
     {
         try
         {
-            if (!string.Equals(FfmpegExe, "ffmpeg", StringComparison.OrdinalIgnoreCase) && File.Exists(FfmpegExe))
+            if (!string.Equals(FfmpegExe, "ffmpeg", StringComparison.OrdinalIgnoreCase)
+                && Path.IsPathRooted(FfmpegExe) && File.Exists(FfmpegExe))
                 return FfmpegExe;
-            var bundled = Path.Combine(AppContext.BaseDirectory, "bin", "ffmpeg.exe");
+            var bundled = Path.Combine(appDir, "bin", "ffmpeg.exe");
             if (File.Exists(bundled)) return bundled;
         }
         catch { /* fall back to PATH */ }
-        foreach (var dir in (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var dir in (pathVar ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
             try
             {
@@ -48,7 +53,7 @@ public static class AudioPrep
             }
             catch { /* malformed PATH entry */ }
         }
-        return FfmpegExe;
+        throw new FfmpegNotFoundException();
     }
 
     // ── pure timeline maths (no ffmpeg; unit-testable) ─────────────────────────
@@ -124,7 +129,7 @@ public static class AudioPrep
     }
 
     /// <summary>Decode ANY ffmpeg-readable file (mp3, m4a, mp4 video…) to a 16 kHz mono PCM
-    /// WAV, dropping any video stream — the entry point of the audio import.</summary>
+    /// WAV, dropping any video stream. Entry point of the audio import.</summary>
     public static string ConvertToWav16kMono(string input, string outWav) =>
         ConvertToWav16kMono(input, outWav, CancellationToken.None);
 
@@ -358,12 +363,47 @@ public static class AudioPrep
         WriteWav(outWav, fmt, ms.ToArray());
     }
 
+    /// <summary>
+    /// Duration of a PCM WAV from its header: walks the chunks with seeks and never loads the
+    /// samples. The data length is the declared size capped at the bytes actually present, so
+    /// a truncated file or a still-open capture declaring 0xFFFFFFFF gives the length really
+    /// on disk.
+    /// </summary>
     public static double WavDuration(string path)
     {
-        var (fmt, data) = ReadWav(path);
+        using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 4096);
+        using var r = new BinaryReader(fs);
+        long length = fs.Length;
+        if (length < 12) throw new InvalidDataException("WAV too small.");
+        long pos = 12; // skip RIFF....WAVE
+        WavFormat fmt = default;
+        long dataLen = 0;
+        while (pos + 8 <= length)
+        {
+            fs.Position = pos;
+            var id = r.ReadBytes(4);
+            uint size = r.ReadUInt32();
+            long body = pos + 8;
+            if (id.AsSpan().SequenceEqual("fmt "u8))
+            {
+                if (body + 16 > length) throw new InvalidDataException("WAV fmt chunk truncated.");
+                r.ReadInt16();                                  // audio format
+                int channels = r.ReadInt16();
+                int sampleRate = r.ReadInt32();
+                r.ReadInt32(); r.ReadInt16();                   // byte rate, block align
+                int bits = r.ReadInt16();
+                fmt = new WavFormat(sampleRate, channels, bits);
+            }
+            else if (id.AsSpan().SequenceEqual("data"u8))
+            {
+                dataLen = Math.Max(0, Math.Min(size, length - body));
+            }
+            pos = body + size + (size % 2); // chunks are word-aligned
+        }
+        if (fmt.SampleRate == 0) throw new InvalidDataException("WAV fmt chunk not found.");
         int bpf = fmt.Channels * (fmt.BitsPerSample / 8);
-        if (fmt.SampleRate == 0 || bpf == 0) return 0.0;
-        return (double)(data.Length / bpf) / fmt.SampleRate;
+        if (bpf <= 0) return 0.0;
+        return (double)(dataLen / bpf) / fmt.SampleRate;
     }
 
     // ── minimal WAV I/O (PCM) ──────────────────────────────────────────────────
@@ -427,9 +467,8 @@ public static class AudioPrep
     // ── shareable mixdown ──────────────────────────────────────────────────────
 
     /// <summary>
-    /// Build the human-shareable MP3 mixdown of the present tracks (port of
-    /// <c>audio_prep.make_share_mp3</c>). One track -&gt; resample to 16 kHz mono;
-    /// several -&gt; <c>amix</c> with <c>normalize=1</c>, each track delayed by its t0
+    /// Build the human-shareable MP3 mixdown of the present tracks. One track -&gt;
+    /// resample to 16 kHz mono; several -&gt; <c>amix</c> with <c>normalize=1</c>, each track delayed by its t0
     /// offset (sidecar <c>{tag}.json</c>) so they play in sync. Encoded with libmp3lame
     /// -q:a 5. This has NO impact on transcription (done per track). Never throws: if
     /// ffmpeg is absent or fails, a warning is logged and null is returned so the
@@ -440,24 +479,39 @@ public static class AudioPrep
 
     /// <summary>Same as the main overload; only a cancellation of <paramref name="ct"/> throws.</summary>
     public static string? MakeShareMp3(IReadOnlyList<string> presentWavs, string outMp3, IProgress<string>? log,
-        CancellationToken ct)
+        CancellationToken ct) =>
+        MakeShareMp3(presentWavs, outMp3, log, ct, run: null, soxr: null);
+
+    /// <summary>
+    /// Encodes into a temporary file next to <paramref name="outMp3"/>, then renames it: a
+    /// failed, timed-out or cancelled encode never leaves a truncated MP3 under the final name
+    /// (and keeps a previous good copy). The temporary file is removed on every failure path.
+    /// <paramref name="run"/> and <paramref name="soxr"/> replace ffmpeg in tests.
+    /// </summary>
+    internal static string? MakeShareMp3(IReadOnlyList<string> presentWavs, string outMp3, IProgress<string>? log,
+        CancellationToken ct, Func<IReadOnlyList<string>, (int Code, string Stderr)>? run, bool? soxr)
     {
         if (presentWavs is null || presentWavs.Count == 0) return null;
         var args = new List<string> { "-y" };
         foreach (var p in presentWavs) { args.Add("-i"); args.Add(p); }
 
+        string tmp = outMp3 + ".part";
+        bool done = false;
         try
         {
             var delays = ShareMixDelaysMs(presentWavs.Select(ReadSidecarT0).ToList());
-            string fc = BuildShareMixFilter(delays, SoxrAvailable());
-            args.AddRange(new[] { "-filter_complex", fc, "-map", "[m]", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-q:a", "5", outMp3 });
+            string fc = BuildShareMixFilter(delays, soxr ?? SoxrAvailable());
+            // "-f mp3": the temporary name does not end in .mp3, so the container is named explicitly.
+            args.AddRange(new[] { "-filter_complex", fc, "-map", "[m]", "-ac", "1", "-ar", "16000", "-c:a", "libmp3lame", "-q:a", "5", "-f", "mp3", tmp });
 
-            var (code, err) = Ffmpeg.Run(args, Ffmpeg.TimeoutFor(presentWavs), ct);
+            var (code, err) = run is not null ? run(args) : Ffmpeg.Run(args, Ffmpeg.TimeoutFor(presentWavs), ct);
             if (code != 0)
             {
                 log?.Report($"  [share-mp3] ffmpeg failed (code {code}); skipped: {Tail(err)}");
                 return null;
             }
+            File.Move(tmp, outMp3, overwrite: true);
+            done = true;
             return outMp3;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -466,9 +520,18 @@ public static class AudioPrep
         }
         catch (Exception e)
         {
-            // ffmpeg missing (Win32Exception), timeout or any other failure: skip, never crash.
+            // ffmpeg missing (FfmpegNotFoundException), timeout, rename refused or any other failure:
+            // skip, never crash.
             log?.Report($"  [share-mp3] ffmpeg unavailable; shareable MP3 skipped ({e.GetType().Name}).");
             return null;
+        }
+        finally
+        {
+            if (!done)
+            {
+                try { if (File.Exists(tmp)) File.Delete(tmp); }
+                catch { /* best effort: a locked partial file is left as .part, never as the .mp3 */ }
+            }
         }
     }
 
@@ -531,6 +594,16 @@ public static class AudioPrep
         double.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out var d) ? d : null;
 
     private static string Tail(string s) => s.Length <= 2000 ? s : s[^2000..];
+}
+
+/// <summary>No ffmpeg.exe next to Echo (<c>bin\ffmpeg.exe</c>) nor on PATH.</summary>
+public sealed class FfmpegNotFoundException : FileNotFoundException
+{
+    public FfmpegNotFoundException()
+        : base("ffmpeg introuvable : ni bin\\ffmpeg.exe à côté d'Echo, ni ffmpeg.exe dans le PATH. Réinstallez Echo. "
+               + "/ ffmpeg not found: neither bin\\ffmpeg.exe next to Echo nor ffmpeg.exe on the PATH. Reinstall Echo.",
+               "ffmpeg.exe")
+    { }
 }
 
 /// <summary>

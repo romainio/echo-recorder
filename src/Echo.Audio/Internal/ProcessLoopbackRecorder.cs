@@ -7,7 +7,7 @@ namespace Echo.Audio.Internal;
 
 /// <summary>
 /// WASAPI process-loopback capture of the Teams process tree (48 kHz/stereo/16-bit,
-/// fixed). Faithful port of process_loopback.ProcessLoopbackRecorder: raw COM
+/// fixed): raw COM
 /// activation via <see cref="NativeMethods.ActivateAudioInterfaceAsync"/> with an
 /// AUDIOCLIENT_ACTIVATION_PARAMS blob, event-driven pull on a dedicated MTA thread
 /// (MMCSS "Pro Audio"), multi-PID try order, and dead-PID reactivation preserving
@@ -88,7 +88,7 @@ internal sealed class ProcessLoopbackRecorder : TrackRecorderBase
         }
         finally
         {
-            // Release the activation operation + wait handle every (re)activation (audit F7).
+            // Release the activation operation + wait handle every (re)activation.
             if (op is not null) { try { Marshal.ReleaseComObject(op); } catch { /* ignore */ } }
             handler.Dispose();
             Marshal.FreeHGlobal(pPv);
@@ -162,9 +162,9 @@ internal sealed class ProcessLoopbackRecorder : TrackRecorderBase
                 finally
                 {
                     try { client?.Stop(); } catch { /* ignore */ }
-                    // CloseHandle every session (HANDLE-leak fix, per Python note).
+                    // CloseHandle every session so the event HANDLE does not leak.
                     if (hev != IntPtr.Zero) { try { NativeMethods.CloseHandle(hev); } catch { } }
-                    // Release the capture-client + client COM objects every session (audit F7).
+                    // Release the capture-client + client COM objects every session.
                     if (capture is not null) { try { Marshal.ReleaseComObject(capture); } catch { } }
                     if (client is not null) { try { Marshal.ReleaseComObject(client); } catch { } }
                 }
@@ -177,8 +177,11 @@ internal sealed class ProcessLoopbackRecorder : TrackRecorderBase
         }
         finally
         {
+            bool hadWriter = _writer is not null;
             try { _writer?.Dispose(); } catch { /* ignore */ }
             _writer = null;
+            // A failed write (disk full) can leave the 0 size placeholders.
+            if (hadWriter && Error is not null) NAudioTrackRecorder.EnsureReadableHeader(WavPath, null);
             WriteSidecar(true);
             if (mmcss != IntPtr.Zero) { try { NativeMethods.AvRevertMmThreadCharacteristics(mmcss); } catch { } }
         }

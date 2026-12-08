@@ -7,7 +7,7 @@ namespace Echo.Teams.Internal;
 /// A dedicated MTA background thread that owns exactly one <see cref="UIA3Automation"/>
 /// instance and serialises all UIA work onto it. UI Automation bulk tree walks must run
 /// on an MTA thread (never a WinForms/WPF STA thread), and a <c>UIA3Automation</c> is not
-/// safe to share across threads — this class enforces both. Short synchronous calls
+/// safe to share across threads; this class enforces both. Short synchronous calls
 /// (InMeeting / ReadMeetingInfo / HealthCheck) marshal here; the fast speaker
 /// <c>WatchAsync</c> loop uses its own separate MTA thread + automation so it never
 /// blocks these calls.
@@ -51,12 +51,20 @@ internal sealed class UiaWorker : IDisposable
         try { _automation?.Dispose(); } catch { /* ignore */ }
     }
 
-    /// <summary>Runs <paramref name="fn"/> on the MTA thread and blocks for its result.</summary>
-    public T Invoke<T>(Func<UIA3Automation, T> fn)
+    /// <summary>Longest wait for one UIA call, so a hung Teams (UIA provider not answering) cannot
+    /// block the caller forever (the start of a recording, the auto-detect loop).</summary>
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(20);
+
+    /// <summary>Runs <paramref name="fn"/> on the MTA thread and blocks for its result, at most
+    /// <paramref name="timeout"/> (<see cref="DefaultTimeout"/>); then throws
+    /// <see cref="TimeoutException"/>. The late call still completes on the worker thread and
+    /// its result is dropped; the calls queued behind it run once it returns.</summary>
+    public T Invoke<T>(Func<UIA3Automation, T> fn, TimeSpan? timeout = null)
     {
         T result = default!;
         Exception? error = null;
-        using var done = new ManualResetEventSlim(false);
+        // Not disposed on a timeout: the late work item still signals it.
+        var done = new ManualResetEventSlim(false);
 
         _queue.Add(() =>
         {
@@ -69,7 +77,12 @@ internal sealed class UiaWorker : IDisposable
             finally { done.Set(); }
         });
 
-        done.Wait();
+        if (!done.Wait(timeout ?? DefaultTimeout))
+        {
+            _log?.Invoke($"[Echo.Teams] UIA call timed out after {(timeout ?? DefaultTimeout).TotalSeconds:0.#} s");
+            throw new TimeoutException("UI Automation call timed out.");
+        }
+        done.Dispose();
         if (error != null) throw error;
         return result;
     }

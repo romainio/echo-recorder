@@ -7,10 +7,10 @@ namespace Echo.Audio.Internal;
 
 internal static class AudioConstants
 {
-    /// <summary>Shared "real signal vs digital silence" RMS/peak threshold (Python AUDIBLE_THR).</summary>
+    /// <summary>Shared "real signal vs digital silence" RMS/peak threshold.</summary>
     public const double AudibleThreshold = 0.003;
 
-    // Watchdog thresholds (capture.py TrackRecorder).
+    // Track watchdog thresholds.
     public const double StallLimitMicSeconds = 15.0;
     public const double StallLimitLoopbackSeconds = 25.0;
     public const double MinRestartIntervalSeconds = 4.0;
@@ -54,8 +54,8 @@ internal static class AudioConstants
     public const double NonContinuousDeadSeconds = 120.0;
 
     // SystemLoopback auto-fallback.
-    // 6 s (was 20 s): the process-loopback probe fails on every real meeting (silent frames),
-    // and the participants are lost until the endpoint fallback kicks in.
+    // Kept short: while the process-loopback probe delivers only silent frames, the
+    // participants are lost until the endpoint fallback kicks in.
     public const double FirstAudibleDeadlineSeconds = 6.0;
     public const double SilenceLimitSeconds = 45.0;
 
@@ -93,7 +93,7 @@ internal interface ITrack
 /// <summary>
 /// Converts the shared <see cref="CaptureClock"/> and "now" instants into the
 /// dual (wall-epoch seconds, perf-counter nanoseconds) anchors written verbatim
-/// into the sidecars, mirroring the Python session_t = {wall0, perf0_ns}.
+/// into the sidecars.
 /// </summary>
 internal static class ClockUtil
 {
@@ -107,14 +107,14 @@ internal static class ClockUtil
         DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() / 1000.0;
 
     // Normalize the kind: a Local/Unspecified DateTime would make the
-    // DateTimeOffset ctor throw (audit F8); StartNow() uses UtcNow but callers may not.
+    // DateTimeOffset ctor throw; StartNow() uses UtcNow but callers may not.
     public static double SessionWall0Epoch(CaptureClock clock) =>
         new DateTimeOffset(clock.WallUtc.ToUniversalTime(), TimeSpan.Zero).ToUnixTimeMilliseconds() / 1000.0;
 
     public static long SessionPerf0Ns(CaptureClock clock) => PerfTicksToNs(clock.PerfTimestamp);
 }
 
-/// <summary>First-sample alignment anchor (Python t0 dict).</summary>
+/// <summary>First-sample alignment anchor.</summary>
 internal readonly record struct T0(double WallEpoch, long PerfNs);
 
 /// <summary>Peak + RMS metering over an int16 PCM buffer, normalised 0..1.</summary>
@@ -149,12 +149,12 @@ internal static class SidecarWriter
     };
 
     /// <summary>Writes an ordered key/value map as UTF-8 JSON (indent 2, non-ASCII kept).
-    /// ATOMIC (temp + rename): an in-place truncating write left a 0-byte mic.json
-    /// during a live meeting (concurrent watchdog/stop writers), and an empty sidecar
-    /// loses the t0 anchor — the track then silently drops out of the transcription.</summary>
+    /// ATOMIC (temp + rename): with concurrent watchdog/stop writers, an in-place truncating
+    /// write can leave a 0-byte sidecar, and an empty sidecar loses the t0 anchor, so the
+    /// track silently drops out of the transcription.</summary>
     public static void Write(string path, IEnumerable<KeyValuePair<string, object?>> fields)
     {
-        // Ordered dictionary preserves the exact key order of the Python sidecar.
+        // Insertion order is kept: the sidecar has a fixed key order.
         var map = new Dictionary<string, object?>();
         foreach (var kv in fields) map[kv.Key] = kv.Value;
         try
@@ -167,7 +167,7 @@ internal static class SidecarWriter
         catch
         {
             // Sidecar writes are best-effort; never break capture on IO failure.
-            // (On failure the previous complete sidecar stays in place — never a torn one.)
+            // On failure the previous complete sidecar stays in place, never a torn one.
         }
     }
 }

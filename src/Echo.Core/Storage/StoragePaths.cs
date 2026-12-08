@@ -3,7 +3,7 @@ using System.Text;
 namespace Echo.Core.Storage;
 
 /// <summary>
-/// Resolves every on-disk location (see docs/contract/platform.md §3).
+/// Resolves every on-disk location.
 /// Settings/secret live under %APPDATA%\Echo; recordings/logs/webview under
 /// %LOCALAPPDATA%\Echo. The recordings root can be overridden by settings.
 /// </summary>
@@ -11,10 +11,10 @@ public sealed class StoragePaths
 {
     private readonly Func<string?> _recordingsOverride;
 
-    /// <param name="appDataRoot">Stand-in for %APPDATA% — TESTS ONLY. Without this seam a test
+    /// <param name="appDataRoot">Stand-in for %APPDATA%, TESTS ONLY. Without this seam a test
     /// cannot redirect the store: <see cref="Environment.GetFolderPath"/> asks Windows and
-    /// ignores the APPDATA variable, so tests that "swapped APPDATA" were in fact reading and
-    /// writing the developer's own settings.json (2026-09-18: a test overwrote it outright).</param>
+    /// ignores the APPDATA variable, so a test that only sets APPDATA would read and write
+    /// the developer's own settings.json.</param>
     /// <param name="localAppDataRoot">Same, for %LOCALAPPDATA% (recordings, logs).</param>
     public StoragePaths(Func<string?>? recordingsOverride = null,
                         string? appDataRoot = null, string? localAppDataRoot = null)
@@ -52,13 +52,64 @@ public sealed class StoragePaths
     public string WebViewDir => Path.Combine(DataDir, "webview");
     public string LogFile => Path.Combine(DataDir, "echo.log");
 
+    /// <summary>Diagnostics sink (echo.log); set by the composition root.</summary>
+    public Action<string>? Log { get; set; }
+
+    private string? _lastRefused;
+
+    /// <summary>
+    /// The recordings root. The stored value (settings.json) is validated HERE, where every
+    /// consumer reads it, and not only in the folder picker: a hand-edited, restored or old
+    /// settings file pointing at Documents, the Desktop, a drive root, a relative path or a
+    /// network drive would otherwise anchor the migration, the purge of the tracks and the
+    /// recovery to that folder at every start. Such a value is ignored (default folder) and
+    /// logged once, without the path.
+    /// </summary>
     public string RecordingsDir
     {
         get
         {
+            var def = Path.Combine(DataDir, "recordings");
             var o = _recordingsOverride();
-            return string.IsNullOrWhiteSpace(o) ? Path.Combine(DataDir, "recordings") : o!;
+            if (string.IsNullOrWhiteSpace(o)) return def;
+            var why = RefusalReason(o!);
+            if (why is null) return o!;
+            if (!string.Equals(_lastRefused, o, StringComparison.Ordinal))
+            {
+                _lastRefused = o;
+                Log?.Invoke($"[storage] recordings_dir ignored ({why}): the default folder is used.");
+            }
+            return def;
         }
+    }
+
+    /// <summary>True when a recordings folder is stored in the settings and refused: the default
+    /// folder is in use although the user chose another one. The host tells the user at startup,
+    /// since the meetings kept in the refused folder are no longer listed.</summary>
+    public bool RecordingsDirRefused
+    {
+        get
+        {
+            var o = _recordingsOverride();
+            return !string.IsNullOrWhiteSpace(o) && RefusalReason(o!) is not null;
+        }
+    }
+
+    private static string? RefusalReason(string dir)
+    {
+        bool qualified;
+        try { qualified = Path.IsPathFullyQualified(dir); } catch { qualified = false; }
+        if (!qualified) return "not an absolute path";
+        if (IsUnsafeRecordingsRoot(dir)) return "drive root, network or system/user folder";
+        return null;
+    }
+
+    /// <summary>Drive type of a root ("Z:\"); a seam for the tests.</summary>
+    public static Func<string, DriveType> DriveTypeOf { get; set; } = DefaultDriveTypeOf;
+
+    public static DriveType DefaultDriveTypeOf(string root)
+    {
+        try { return new DriveInfo(root).DriveType; } catch { return DriveType.Unknown; }
     }
 
     public void EnsureBaseDirs()
@@ -73,6 +124,11 @@ public sealed class StoragePaths
     /// Physical meetings default to "Reunion physique".
     /// </summary>
     public string SessionFolderName(DateTime local, string? meetingName, bool physical)
+        => FolderName(local, meetingName, physical);
+
+    /// <summary>Same rule as <see cref="SessionFolderName"/>, for callers without a StoragePaths
+    /// (the startup recovery renames a recovered folder with it).</summary>
+    public static string FolderName(DateTime local, string? meetingName, bool physical)
     {
         var stamp = $"{local:yyyyMMdd} - {local:HH}h{local:mm}";
         var name = SafeName(meetingName);
@@ -90,6 +146,13 @@ public sealed class StoragePaths
         try { full = Path.GetFullPath(dir).TrimEnd('\\', '/'); }
         catch { return true; }
         if (full.StartsWith(@"\\", StringComparison.Ordinal) || full.Length <= 2) return true;   // UNC, "C:"
+        // A mapped network drive (Z:\Echo) is a network path too.
+        try
+        {
+            var root = Path.GetPathRoot(full);
+            if (!string.IsNullOrEmpty(root) && DriveTypeOf(root) == DriveType.Network) return true;
+        }
+        catch { return true; }
         var sf = new[]
         {
             Environment.SpecialFolder.UserProfile, Environment.SpecialFolder.Desktop,
@@ -106,15 +169,12 @@ public sealed class StoragePaths
         return banned.Any(b => string.Equals(b, full, StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>Sanitise a meeting name for use in a folder name (mirrors the Python rule).</summary>
+    /// <summary>Sanitise a meeting name for use in a folder name.</summary>
     public static string SafeName(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return "";
-        var sb = new StringBuilder(raw.Length);
-        foreach (var c in raw)
-            if ("<>:\"/|?*\\".IndexOf(c) < 0 && !char.IsControl(c)) sb.Append(c);
-        var s = sb.ToString().Trim();
-        if (s.Length > 50) s = s[..50];
-        return s.TrimEnd(' ', ',', ';', '-', '.');
+        // Cut between text elements, format and C1 characters removed, device names
+        // neutralised (FileNameText).
+        return FileNameText.Clean(raw, 50, collapseWhitespace: false);
     }
 }

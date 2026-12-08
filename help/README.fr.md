@@ -57,8 +57,11 @@ Applications > Applications installées > Echo**.
 - **Soleil / lune** : bascule entre thème clair et sombre. Le réglage complet, avec « Système », est
   dans Paramètres > Général.
 - **La croix** ne ferme pas Echo. L'application reste active dans la **zone de notification**, près
-  de l'horloge, et continue de surveiller vos réunions. Cliquez sur son icône pour rouvrir la
-  fenêtre.
+  de l'horloge, et continue de surveiller vos réunions. Double-cliquez sur son icône pour rouvrir la
+  fenêtre, ou relancez Echo depuis le menu Démarrer : la fenêtre déjà ouverte revient au premier plan.
+- **Clic droit sur l'icône Echo** : « Ouvrir Echo », « Afficher le widget », « Démarrer
+  l'enregistrement » ou « Arrêter et traiter », « Quitter ». Pendant un enregistrement, l'icône
+  porte un **point rouge**.
 
 **La barre latérale**
 
@@ -115,7 +118,7 @@ sa largeur**. La hauteur suit le contenu.
 |---|---|
 | **Épingle** | Garde le widget au premier plan (par défaut). Recliquez pour le laisser passer derrière les autres fenêtres. |
 | **Enrouler en rail** | Replie le widget en une fine barre verticale. Pratique quand vous partagez votre écran. |
-| **Masquer** | Cache le widget. L'enregistrement continue. Le bouton « Widget » de la bannière d'accueil le fait revenir. |
+| **Masquer** | Cache le widget. L'enregistrement continue. Pour le faire revenir : clic droit sur l'icône Echo près de l'horloge > « Afficher le widget », ou le bouton « Widget » de la bannière d'accueil. |
 
 **Notes et dernière capture**
 
@@ -297,8 +300,10 @@ Echo envoie l'audio à transcrire et le texte à résumer au fournisseur d'IA qu
   bouton indique si la clé fonctionne.
 - Les modèles marqués **Free** passent par l'offre gratuite du fournisseur. Activez **« Afficher le
   détail des modèles »** pour voir et changer le modèle de chaque tâche.
-- **Bascule automatique** (active par défaut) : si un fournisseur est saturé ou refuse le modèle,
-  Echo passe sur l'autre fournisseur dont la clé est renseignée.
+- **Bascule automatique** (désactivée par défaut depuis la 5.10) : activée dans **Paramètres >
+  Fournisseurs**, Echo passe sur l'autre fournisseur dont la clé est renseignée quand le premier est
+  saturé ou refuse le modèle. Désactivée, une réunion ne quitte jamais le fournisseur choisi : elle
+  attend et Echo réessaie.
 - Conseil : configurez deux fournisseurs (par exemple Mistral et Cloudflare). Si l'un échoue, l'autre
   prend le relais.
 
@@ -353,7 +358,7 @@ Utilisez une clé de la console API. Une clé créée pour d'autres produits Mis
 |---|---|---|
 | 401 | Clé fausse, révoquée ou expirée | Créez une nouvelle clé et collez-la à nouveau. |
 | 402 | Paiement nécessaire | Ajoutez un moyen de paiement dans la console, ou utilisez un autre fournisseur. |
-| 429 | Trop de requêtes, ou quota atteint | Patientez. Echo réessaie, puis bascule sur l'autre fournisseur. |
+| 429 | Trop de requêtes, ou quota atteint | Patientez. Echo réessaie ; si la bascule automatique est active, il passe ensuite sur l'autre fournisseur. |
 | 429 avec « 0 requête par minute » | Modèle hors de votre offre | Choisissez un modèle marqué **Free**. Echo le fait tout seul. |
 
 <a id="cloudflare"></a>
@@ -448,7 +453,7 @@ l'administrateur ne vous a pas donné les droits. Demandez-les-lui, ou utilisez 
 | Erreur | Signification | Quoi faire |
 |---|---|---|
 | 400 / 403 | Clé invalide ou non autorisée pour la Gemini API | Vérifiez les restrictions de la clé, ou créez-en une nouvelle. |
-| 429 | Quota du projet atteint | Attendez la remise à zéro, ou changez de moteur. Echo bascule tout seul. |
+| 429 | Quota du projet atteint | Attendez la remise à zéro, ou changez de moteur. Si la bascule automatique est active, Echo change de moteur tout seul. |
 
 <a id="openrouter"></a>
 
@@ -480,13 +485,18 @@ Certains modèles gratuits tournent chez des hébergeurs qui peuvent conserver o
 requêtes. Vous choisissez ce que vous acceptez dans
 [openrouter.ai/settings/privacy](https://openrouter.ai/settings/privacy).
 
+Echo peut aussi demander à OpenRouter de n'utiliser que les hébergeurs qui ne collectent pas vos
+données : **Paramètres > Fournisseurs > « OpenRouter : refuser la collecte des données »**
+(désactivé par défaut). Certains modèles, gratuits compris, peuvent alors n'avoir plus aucun
+hébergeur : Echo le signale.
+
 **Erreurs fréquentes**
 
 | Erreur | Signification | Quoi faire |
 |---|---|---|
 | 503 ou « No endpoints found matching your data policy » | Vos réglages de confidentialité bloquent tous les hébergeurs de ce modèle gratuit | Dans openrouter.ai/settings/privacy, autorisez les hébergeurs gratuits qui peuvent entraîner sur les données, ou choisissez un autre modèle. |
 | 402 | Solde négatif (même pour les modèles `:free`) | Ajoutez du crédit, ou utilisez un autre fournisseur. |
-| 429 | Quota par minute ou par jour atteint | Patientez. Echo réessaie, puis bascule sur l'autre fournisseur. |
+| 429 | Quota par minute ou par jour atteint | Patientez. Echo réessaie ; si la bascule automatique est active, il passe ensuite sur l'autre fournisseur. |
 
 <a id="troubleshooting"></a>
 
@@ -497,7 +507,8 @@ requêtes. Vous choisissez ce que vous acceptez dans
 - **La transcription échoue.** Vérifiez la clé (Paramètres > Fournisseurs > **« Tester »**) et votre
   quota chez le fournisseur. Le détail est dans `echo.log`, dans `%LOCALAPPDATA%\Echo`.
 - **Saturé (429).** La clé a atteint sa limite ou le service est chargé. Echo réessaie pendant
-  environ deux minutes, bascule sur l'autre fournisseur si sa clé est renseignée, puis met la
+  environ deux minutes, passe sur l'autre fournisseur si la bascule automatique est active et sa
+  clé renseignée, puis met la
   réunion « En attente de l'API » et réessaie dans 10, 30 et 60 minutes. Un transcript déjà produit
   n'est jamais perdu.
 - **« Modèle indisponible sur le palier de cette clé » (403).** Votre clé n'a pas accès à ce modèle.
@@ -513,12 +524,15 @@ requêtes. Vous choisissez ce que vous acceptez dans
   **« Nettoyer »** applique tout de suite les règles de conservation. Transcripts, CR, notes et MP3
   d'écoute ne sont jamais supprimés.
 - **« Un enregistrement est déjà en cours ».** Un seul enregistrement à la fois. Si le widget a
-  disparu, utilisez le raccourci clavier ou l'icône près de l'horloge pour arrêter.
+  disparu, faites un clic droit sur l'icône Echo près de l'horloge : « Afficher le widget » le ramène,
+  « Arrêter et traiter » arrête l'enregistrement. Le raccourci clavier fonctionne aussi.
 - **« Enregistrement(s) interrompu(s) récupéré(s) ».** Au démarrage, Echo répare les réunions mal
   arrêtées (PC éteint, application fermée). Elles apparaissent dans la liste, prêtes à transcrire.
-- **Pas de noms de locuteurs.** Echo pose le réglage Teams nécessaire au premier lancement. Il suffit
-  ensuite de **quitter complètement Teams une fois** (clic droit sur l'icône Teams > Quitter) puis
-  de le rouvrir.
+- **Pas de noms de locuteurs.** Le nouveau Teams ne donne le nom de la personne qui parle que si la
+  variable d'environnement Windows `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` contient
+  `--force-renderer-accessibility`. **Paramètres > Enregistrement > « Noms des intervenants
+  Teams »** dit si elle est active et comment la créer. Il faut ensuite **quitter complètement
+  Teams une fois** (clic droit sur l'icône Teams > Quitter) puis le rouvrir.
 - **Participants non détectés (affichage compact).** Quand la réunion est réduite en **petite
   vignette flottante**, Teams n'expose ni les participants ni qui parle. Gardez la **fenêtre de
   réunion agrandie**, au moins de temps en temps. Echo vous prévient et rattrape les noms dès que
@@ -528,10 +542,14 @@ requêtes. Vous choisissez ce que vous acceptez dans
 - **Votre voix manque.** Vérifiez que le bon **micro** était le périphérique par défaut de Windows,
   et que Teams ne l'utilisait pas en exclusif. L'audio est conservé : « Relancer la transcription »
   réessaie.
-- **Le widget a disparu.** Il a été masqué ou enroulé. Le bouton **Widget** de la bannière d'accueil
-  le ramène pendant un enregistrement.
+- **Le widget a disparu.** Il a été masqué, il est passé derrière d'autres fenêtres ou il est resté
+  sur un écran débranché. Clic droit sur l'icône Echo près de l'horloge > **« Afficher le widget »** :
+  il revient au premier plan, toujours au même endroit, en bas à droite de l'écran, juste au-dessus
+  de l'horloge. Vous pouvez ensuite le glisser ailleurs. Le bouton **Widget** de la bannière d'accueil et le
+  clic droit sur Echo dans la barre des tâches font la même chose.
 - **La fenêtre a disparu.** Echo tourne toujours dans la **zone de notification** (la flèche
-  « afficher les icônes cachées »). Cliquez sur son icône.
+  « afficher les icônes cachées »). Double-cliquez sur son icône, ou relancez Echo depuis le menu
+  Démarrer.
 - **Mises à jour.** Au démarrage, Echo cherche une nouvelle version sur GitHub et vous la propose
   (Paramètres > Général > « Vérifier au démarrage »). **« Vérifier maintenant »** vérifie tout de
   suite. Si quelque chose coince après une mise à jour, **« Version précédente »** restaure

@@ -2,14 +2,14 @@ namespace Echo.Core;
 
 /// <summary>
 /// App-wide constants. Values marked "MUST NOT CHANGE" are load-bearing for
-/// backward compatibility with data written by the Python version (Echo 4.2).
+/// compatibility with data written by earlier versions of Echo.
 /// </summary>
 public static class EchoConstants
 {
     public const string AppName = "Echo";
 
-    /// <summary>.NET rewrite line. Kept &gt; the Python 4.2.0 so update logic treats it as newer.</summary>
-    public const string AppVersion = "5.9.0";
+    /// <summary>Application version, compared with version.json by the update check.</summary>
+    public const string AppVersion = "5.10.0";
 
     /// <summary>Where every install looks for updates: the version.json asset of the latest
     /// GitHub release (public, no sign-in). Its relative zip url resolves next to it.</summary>
@@ -18,6 +18,15 @@ public static class EchoConstants
     /// <summary>The only update source Echo accepts (version.json AND zip): the releases of the public
     /// repository. Anything else is refused, so a tampered settings.json cannot redirect updates.</summary>
     public const string TrustedUpdatePrefix = "https://github.com/romainio/echo-recorder/releases/";
+
+    /// <summary>Public keys that may sign version.json (ECDSA P-256, X.509 SubjectPublicKeyInfo,
+    /// base64): the current signing key first, then the next one, so a change of key never
+    /// strands an install. While this list is empty, updates are checked by their sha256 only;
+    /// once it holds a key, an update without a valid signature from one of these keys is
+    /// refused. One quoted key per line: the release script reads this list.</summary>
+    public static readonly string[] UpdatePublicKeys =
+    {
+    };
 
     /// <summary>Online help: Markdown pages in the public repository (README.md, README.fr.md,
     /// README.es.md), opened in the system browser by the Help buttons.</summary>
@@ -32,7 +41,7 @@ public static class EchoConstants
     public const string EnvOpenRouterApiKey = "OPENROUTER_API_KEY";
     public const string SingleInstanceMutex = "EchoWebviewSingletonMutex";
 
-    // --- DPAPI (secret_store.py) — MUST stay byte-identical or existing secret.bin fails to decrypt ---
+    // --- DPAPI: MUST stay byte-identical or an existing secret.bin fails to decrypt ---
     /// <summary>Optional entropy passed to CryptProtectData/CryptUnprotectData. Literally ASCII "Voxra" (5 bytes).</summary>
     public static readonly byte[] DpapiEntropy = "Voxra"u8.ToArray();
     /// <summary>Informational description string (not used by .NET ProtectedData, kept for reference).</summary>
@@ -40,7 +49,7 @@ public static class EchoConstants
     public const string KeyringService = "Voxra";
     public const string KeyringUser = "mistral_api_key";
 
-    // --- Timing / behaviour constants (see docs/contract/platform.md appendix) ---
+    // --- Timing / behaviour constants ---
     public const int MeetingMonitorPollSeconds = 5;
     public const int DefaultAutoStopGraceSeconds = 45;
     public const double CaptureChangeThreshold = 12.0;
@@ -73,11 +82,10 @@ public static class EchoConstants
     public const string DefaultCloudflareCrModel = "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
 
     // --- OpenRouter defaults (chat only: CR, summary, postprocess) ---
-    /// <summary>Free model (pricing 0/0 in the public catalogue on 2026-10-13): Gemma 4 31B
-    /// instruct is a dense multilingual instruct model with a 262 k context window, accepts
-    /// response_format (JSON minutes) and does not reason by default, so the answer is not
-    /// eaten by hidden thinking tokens. No free Llama 3.3 70B, Mistral or DeepSeek variant was
-    /// listed that day.</summary>
+    /// <summary>Free model (pricing 0/0 in the public catalogue): Gemma 4 31B instruct is a
+    /// dense multilingual instruct model with a 262 k context window, accepts response_format
+    /// (JSON minutes) and does not reason by default, so the answer is not eaten by hidden
+    /// thinking tokens.</summary>
     public const string DefaultOpenRouterCrModel = "google/gemma-4-31b-it:free";
 
     // --- Legacy folder name (one-time Voxra -> Echo migration) ---

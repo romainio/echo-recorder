@@ -6,9 +6,9 @@ namespace Echo.Core.Storage;
 /// The <c>.echo_status</c> sentinel of a session folder: <c>"state\n&lt;pid&gt;\n&lt;epoch&gt;"</c>,
 /// state = running (pipeline at work) | waiting (parked in the retry queue) | error.
 /// ONE reading of it for every consumer: the list badge (SessionQuery), the disk sweeper
-/// (RetentionSweeper) and the startup recovery. They used to disagree: the sweeper took any
-/// "running" for live whatever its pid or age, so a session whose pipeline died with the app
-/// stayed "live" forever and was never cleaned, while the list already showed it as stale.
+/// (RetentionSweeper) and the startup recovery, so they never disagree: a "running" left by
+/// a pipeline that died with the app is stale everywhere, and the sweeper does not keep such a
+/// session "live" forever.
 /// </summary>
 public static class SessionStatus
 {

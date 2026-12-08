@@ -7,17 +7,23 @@ using Echo.Core.Storage;
 namespace Echo.App;
 
 /// <summary>
-/// Read-only scanner over the recordings root, ported from the Python engine
-/// (_scan_sessions / _session_meta / _session_state / session_detail). A directory
-/// is a session iff it holds meeting.json or a track; "done" iff a CR .eml exists (or the
-/// .echo_status sentinel says running/error). File locations: <see cref="SessionLayout"/>.
+/// Read-only scanner over the recordings root. A directory is a session iff it holds
+/// meeting.json or a track; "done" iff a CR .eml exists (or the .echo_status sentinel says
+/// running/error). File locations: <see cref="SessionLayout"/>.
 /// Backs the recents, all-recents, total and session_detail bridge methods.
 /// </summary>
 public sealed class SessionQuery
 {
-    // Shared with SessionInfo (the "Infos réunion.txt" sheet), which used to carry copies.
+    // Shared with SessionInfo (the "Infos réunion.txt" sheet).
     internal static readonly string[] FrMonths =
         { "janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc." };
+
+    internal static readonly string[] EnMonths =
+        { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
+
+    /// <summary>Short month name (1 to 12) in the app language: French unless the language is not French.</summary>
+    internal static string MonthShort(int month, string? lang)
+        => (SessionLayout.IsFrench(lang) ? FrMonths : EnMonths)[month - 1];
 
     internal static readonly HashSet<string> GenericNames = new(StringComparer.OrdinalIgnoreCase)
         { "reunion", "réunion", "reunion physique", "réunion physique", "meeting", "in-person meeting", "" };
@@ -45,7 +51,7 @@ public sealed class SessionQuery
             foreach (var d in Directory.EnumerateDirectories(root))
             {
                 // A session's tracks may be raw WAVs, MP3 archives (post-transcription
-                // compression), or entirely purged by the retention policy — meeting.json
+                // compression), or entirely purged by the retention policy: meeting.json
                 // then still marks the folder as a session (transcripts/CR remain).
                 if (SessionLayout.IsSession(d)) subs.Add(d);
             }
@@ -72,7 +78,8 @@ public sealed class SessionQuery
 
     private object MetaCached(string path)
     {
-        var key = MetaKey(path);
+        // The subtitle's month follows the app language: a language switch is a new key.
+        var key = MetaKey(path) + "|" + _i18n.Lang;
         lock (_metaCache)
         {
             if (_metaCache.TryGetValue(path, out var c) && c.Key == key && DateTime.UtcNow - c.At < MetaCacheTtl)
@@ -122,18 +129,18 @@ public sealed class SessionQuery
         yield return (SessionLayout.FindSummary(path), "resume");
     }
 
+    // Generation of the latest search: each keystroke starts a new full scan; an older scan
+    // still walking the disk stops as soon as a newer one begins (the UI keeps only the last).
+    private int _searchGen;
+
     /// <summary>
     /// Accent/case-insensitive full-text search over every session: meeting names,
     /// transcripts (processed preferred, else raw), CR markdown, notes and summary.
     /// Returns at most <paramref name="maxHits"/> sessions, newest first, each with up
     /// to 2 match snippets carrying (start, length) offsets so the UI can highlight.
     /// Linguistic matching via CompareInfo (IgnoreCase|IgnoreNonSpace): "reunion"
-    /// finds "Réunion". Files larger than 2 MB are skipped (nothing we write is that big).
+    /// finds "Réunion". Files larger than 2 MB are skipped (nothing Echo writes is that big).
     /// </summary>
-    // Generation of the latest search: each keystroke starts a new full scan; an older scan
-    // still walking the disk stops as soon as a newer one begins (the UI keeps only the last).
-    private int _searchGen;
-
     /// <param name="ct">Optional extra cancellation; a newer SearchAll call always cancels
     /// the older ones by itself (an empty list is returned for a superseded search).</param>
     public List<object> SearchAll(string query, int maxHits = 30, CancellationToken ct = default)
@@ -227,7 +234,7 @@ public sealed class SessionQuery
             {
                 var d = parts[0];
                 int y = int.Parse(d[..4]), mo = int.Parse(d.Substring(4, 2)), da = int.Parse(d.Substring(6, 2));
-                when = $"{da} {FrMonths[mo - 1]} · {parts[1]}";
+                when = $"{da} {MonthShort(mo, _i18n.Lang)} · {parts[1]}";
                 date = $"{y:D4}-{mo:D2}-{da:D2}";
             }
             catch { when = ""; }
@@ -262,13 +269,12 @@ public sealed class SessionQuery
             dur_s = durSec,
             state = SessionState(path),
             flag = SessionFlag(path),
-            // Transcript present but no CR file → the UI shows an actionable "CR manquant"
-            // chip (the CR silently-missing episode of 2026-07-15/16 was invisible until
-            // the meeting was opened).
+            // Transcript present but no CR file → the UI shows an actionable "missing CR"
+            // chip in the list, without the meeting having to be opened.
             has_tr = SessionLayout.HasTranscript(path),
             has_cr = HasCr(path),
             // A track (wav/mp3) or the listening mixdown is still there: without it,
-            // "Relancer la transcription" has nothing to send (audio purged by the retention).
+            // retranscribing has nothing to send (audio purged by the retention).
             has_audio = SessionFiles.HasAudio(path),
         };
     }
@@ -452,65 +458,10 @@ public sealed class SessionQuery
         return new();
     }
 
-    // ── last speakers (for get_state) ───────────────────────────────────────────
-
-    public List<string> ReadLastSpeakers(string? sessionDir)
-    {
-        if (string.IsNullOrWhiteSpace(sessionDir)) return new();
-        try
-        {
-            var p = SessionLayout.Find(sessionDir!, SessionLayout.Speakers);
-            if (!File.Exists(p)) return new();
-            // Polled every second by get_state while recording: parse only the TAIL of the
-            // file (it grows by a line per speaker change, hours long), not every line.
-            // The Teams watcher holds this file open for writing: share ReadWrite or the open fails.
-            using var fs = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            return LastSpeakersFromTail(fs);
-        }
-        catch { return new(); }
-    }
-
-    /// <summary>Bytes read from the end of speakers.jsonl: a few dozen lines.</summary>
-    internal const int SpeakersTailBytes = 8 * 1024;
-
-    /// <summary>"speakers" array of the LAST parsable line, reading only the last
-    /// <see cref="SpeakersTailBytes"/> bytes of the stream.</summary>
-    internal static List<string> LastSpeakersFromTail(Stream fs)
-    {
-        long start = Math.Max(0, fs.Length - SpeakersTailBytes);
-        fs.Seek(start, SeekOrigin.Begin);
-        var buf = new byte[fs.Length - start];
-        int read = 0;
-        while (read < buf.Length)
-        {
-            int n = fs.Read(buf, read, buf.Length - read);
-            if (n <= 0) break;
-            read += n;
-        }
-        var text = System.Text.Encoding.UTF8.GetString(buf, 0, read);
-        var lines = text.Split('\n');
-        // When the window starts mid-file its first line is a fragment: skip it.
-        int first = start > 0 ? 1 : 0;
-        for (int k = lines.Length - 1; k >= first; k--)
-        {
-            var t = lines[k].Trim();
-            if (t.Length == 0) continue;
-            try
-            {
-                using var doc = JsonDocument.Parse(t);
-                if (doc.RootElement.ValueKind == JsonValueKind.Object
-                    && doc.RootElement.TryGetProperty("speakers", out var arr) && arr.ValueKind == JsonValueKind.Array)
-                    return arr.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToList();
-            }
-            catch { /* partial line being written: try the previous one */ }
-        }
-        return new();
-    }
-
     // ── captures (best-effort inline data-URIs, CSP-safe) ────────────────────────
 
     // Up to 24 captures as resized JPEG data-URIs (≤900 px, q72) for inline display
-    // without file:// (CSP-safe) — parity with Python _captures_data.
+    // without file:// (CSP-safe).
     private static List<object> Captures(string path, int limit = 24)
     {
         var outList = new List<object>();

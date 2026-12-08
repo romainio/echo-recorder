@@ -48,13 +48,12 @@ public sealed class CloudflareApiException : LlmApiException
 /// <summary>
 /// How a Workers AI speech model wants its audio and what it answers. Workers AI does NOT
 /// share one contract across its Whisper models, and picking the wrong one only shows up as
-/// an HTTP 400 at the END of a meeting (2026-09-18: a recording was lost to
-/// "Failed to decode audio file" because the model picker allowed <c>@cf/openai/whisper</c>,
-/// which does not read base64):
-///  - <see cref="AudioShape.Base64Json"/> — <c>{audio:"&lt;base64&gt;", task, language, …}</c>,
+/// an HTTP 400 at the END of a meeting (e.g. "Failed to decode audio file" when base64 audio
+/// is sent to <c>@cf/openai/whisper</c>, which does not read base64):
+///  - <see cref="AudioShape.Base64Json"/>: <c>{audio:"&lt;base64&gt;", task, language, …}</c>,
 ///    answers <c>segments[{start,end,text}]</c>. This is whisper-large-v3-turbo: timestamps,
 ///    context prompt, VAD. The one Echo is built around.
-///  - <see cref="AudioShape.Binary"/> — the audio file as the raw request body, answers
+///  - <see cref="AudioShape.Binary"/>: the audio file as the raw request body, answers
 ///    <c>{text, words[{word,start,end}], vtt}</c> with no segments and no prompt parameter.
 ///    This is the classic @cf/openai/whisper and whisper-tiny-en.
 /// Anything unknown is attempted as Base64Json (the modern shape) and reported as unverified.
@@ -84,7 +83,7 @@ public static class CloudflareModels
     }
 
     /// <summary>True when the model returns real segment timestamps. The binary-shape models
-    /// only give word timings, from which Echo rebuilds segments — usable, but coarser.</summary>
+    /// only give word timings, from which Echo rebuilds segments: usable, but coarser.</summary>
     public static bool HasNativeSegments(string? model) => ShapeOf(model) == AudioShape.Base64Json;
 
     /// <summary>Short French verdict shown next to the model picker, so an incompatible choice
@@ -294,8 +293,8 @@ public sealed class CloudflareClient : ITranscribeClient, IChatClient, IModelCat
     /// <summary>Whisper's initial_prompt is a short context, not a lexicon: keep the head of the bias list.</summary>
     public const int MaxPromptTerms = 40;
 
-    /// <summary>Workers AI caps a chat answer at 256 tokens unless max_tokens is sent (seen live
-    /// 2026-09-17: the minutes JSON came back cut after 256 tokens, "unreadable JSON"). A CR is
+    /// <summary>Workers AI caps a chat answer at 256 tokens unless max_tokens is sent (the minutes
+    /// JSON would come back cut after 256 tokens and unreadable). A CR is
     /// 3 to 5 k tokens; 8 k leaves room for long meetings within the model's context.</summary>
     public const int ChatMaxTokens = 8192;
 
@@ -394,9 +393,9 @@ public sealed class CloudflareClient : ITranscribeClient, IChatClient, IModelCat
 
     /// <summary>
     /// Send half a second of silence to <paramref name="model"/>, exactly the way a real
-    /// recording would be sent, and report what came back. This is the guard rail the app was
-    /// missing: an incompatible transcription model used to be discovered by an HTTP 400 at the
-    /// end of a meeting, with the recording left untranscribed. Costs a fraction of a neuron.
+    /// recording would be sent, and report what came back. This catches an incompatible
+    /// transcription model up front instead of by an HTTP 400 at the end of a meeting, with the
+    /// recording left untranscribed. Costs a fraction of a neuron.
     /// </summary>
     public async Task<(bool Ok, string Message, bool Timestamps)> ProbeTranscribeModelAsync(
         string apiKey, string model, CancellationToken ct)
@@ -435,7 +434,7 @@ public sealed class CloudflareClient : ITranscribeClient, IChatClient, IModelCat
         catch { return (false, "réponse illisible de ce modèle", false); }
     }
 
-    /// <summary>A valid 16 kHz mono PCM WAV of pure silence — enough for a model to accept or
+    /// <summary>A valid 16 kHz mono PCM WAV of pure silence: enough for a model to accept or
     /// reject the request format, which is all the probe needs to know.</summary>
     internal static byte[] SilentWav(double seconds)
     {
@@ -468,7 +467,8 @@ public sealed class CloudflareClient : ITranscribeClient, IChatClient, IModelCat
     {
         if (contextBias is not { Count: > 0 }) return null;
         // The shared bias is Voxtral-shaped ("Claire_MOREAU"); Whisper reads its prompt as text.
-        var terms = contextBias.Select(Vocabulary.ToPromptTerm).Where(t => t.Length > 0)
+        // Whisper's prompt is context, not instructions; names are still cleaned and capped.
+        var terms = contextBias.Select(t => PromptData.CleanName(Vocabulary.ToPromptTerm(t))).Where(t => t.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxPromptTerms).ToList();
         if (terms.Count == 0) return null;
         return "Vocabulaire : " + string.Join(", ", terms) + ".";
@@ -505,8 +505,8 @@ public sealed class CloudflareClient : ITranscribeClient, IChatClient, IModelCat
     }
 
     /// <summary>Refuse a cut answer (finish_reason "length") and a body of unknown shape (no
-    /// choices, no result.response): both used to come back as "" and be written as an empty
-    /// summary.</summary>
+    /// choices, no result.response): both would otherwise come back as "" and be written as an
+    /// empty summary.</summary>
     internal static void CheckChatAnswer(string body, string model)
     {
         try

@@ -6,13 +6,13 @@ using Echo.Core.Storage;
 namespace Echo.Ai;
 
 /// <summary>
-/// Post-transcription disk housekeeping (v2 addition — the Python app kept every
-/// intermediate forever, ~1.4 GB per 1 h 30 meeting):
+/// Post-transcription disk housekeeping (left alone, the intermediates and raw WAVs
+/// of a 1 h 30 meeting take ~1.4 GB):
 ///  - <see cref="CleanupIntermediates"/> deletes the regenerable <c>*_16k.wav</c> /
 ///    <c>*_16k_trim.wav</c> prep files (recreated on demand by AudioPrep.PrepareTrack)
 ///    and 0-byte track WAVs (a capture that never delivered a frame);
 ///  - <see cref="ArchiveTrackToMp3"/> converts a raw track WAV to a 16 kHz mono MP3
-///    (~55 MB/h instead of ~700 MB/h) and deletes the WAV — but ONLY after decoding
+///    (~55 MB/h instead of ~700 MB/h) and deletes the WAV, but ONLY after decoding
 ///    the MP3 back with ffmpeg and checking its duration against the WAV header
 ///    (never trade the only copy for a corrupt file).
 /// Re-transcription keeps working from the MP3: PresentTracks resolves
@@ -45,8 +45,8 @@ public static class AudioArchive
         return null;
     }
 
-    /// <summary>Delete the regenerable resample/trim intermediates of both tracks —
-    /// safe whenever the track SOURCE (wav or mp3 archive) is still present, since
+    /// <summary>Delete the regenerable resample/trim intermediates of both tracks.
+    /// Safe whenever the track SOURCE (wav or mp3 archive) is still present, since
     /// PrepareTrack rebuilds them on the next (re)transcription. Also drops 0-byte
     /// track WAVs. Returns bytes freed.</summary>
     public static long CleanupIntermediates(string sessionDir, Action<string>? log = null)
@@ -59,7 +59,7 @@ public static class AudioArchive
             {
                 foreach (var suffix in IntermediateSuffixes)
                 {
-                    // Without a source the intermediate may be the only remaining audio —
+                    // Without a source the intermediate may be the only remaining audio:
                     // keep it (retention will age it out like any other track audio).
                     if (hasSource) freed += TryDelete(Path.Combine(td, tag + suffix));
                 }
@@ -134,10 +134,10 @@ public static class AudioArchive
 
     /// <summary>
     /// Encode a prepared 16 kHz mono WAV into a compact MP3 for the API UPLOAD only
-    /// (~4× fewer bytes: a 2 h track drops from ~230 MB of PCM to ~58 MB — fewer
-    /// network timeouts, much cheaper 429/5xx retries). The WAV is NOT deleted: it
+    /// (~4× fewer bytes: a 2 h track drops from ~230 MB of PCM to ~58 MB, so fewer
+    /// network timeouts and much cheaper 429/5xx retries). The WAV is NOT deleted: it
     /// stays the fallback if the server rejects the MP3. Returns null (caller uploads
-    /// the WAV as before) when ffmpeg is unusable or the encode fails; never throws.
+    /// the WAV) when ffmpeg is unusable or the encode fails; never throws.
     /// </summary>
     public static string? EncodeForUpload(string wavPath, Action<string>? log = null) =>
         EncodeForUpload(wavPath, log, CancellationToken.None);
@@ -147,7 +147,7 @@ public static class AudioArchive
     {
         if (!wavPath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) || !File.Exists(wavPath)) return null;
         if (!FfmpegUsable()) return null;
-        var mp3Path = Path.ChangeExtension(wavPath, ".mp3");   // {tag}_16k[_trim].mp3 — never collides with the {tag}.mp3 archive
+        var mp3Path = Path.ChangeExtension(wavPath, ".mp3");   // {tag}_16k[_trim].mp3: never collides with the {tag}.mp3 archive
         try
         {
             var (code, err) = Ffmpeg.Run(new[] { "-y", "-i", wavPath, "-ac", "1", "-ar", "16000",
@@ -211,9 +211,8 @@ public static class AudioArchive
         return best;
     }
 
-    /// <summary>WAV duration from the RIFF header alone — streaming chunk walk, the
-    /// data chunk is SKIPPED with Seek (AudioPrep.WavDuration loads the whole file
-    /// into memory, which is a no-go on a 1 GB capture).</summary>
+    /// <summary>WAV duration from the RIFF header alone: streaming chunk walk, the
+    /// data chunk is SKIPPED with Seek, so a 1 GB capture is never loaded into memory.</summary>
     internal static double WavHeaderDuration(string path)
     {
         using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);

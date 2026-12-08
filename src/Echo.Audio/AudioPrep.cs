@@ -1,9 +1,9 @@
 namespace Echo.Audio;
 
 /// <summary>
-/// ffmpeg resolution for the app (audio clips). The transcription-side preparation
-/// (resample, silence trim, mixdown) lives in Echo.Ai.AudioPrep; this former copy of it
-/// was dead code and is reduced to the one member still used (Echo.App Bridge.AudioClip).
+/// ffmpeg resolution for the app's audio clips (Echo.App Bridge.AudioClip). The
+/// transcription-side preparation (resample, silence trim, mixdown) lives in
+/// Echo.Ai.AudioPrep.
 /// </summary>
 public static class AudioPrep
 {
@@ -28,13 +28,23 @@ public static class AudioPrep
         }
         catch { /* fall back to PATH */ }
 
-        var pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
-        foreach (var dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+        var found = FindOnPath(Environment.GetEnvironmentVariable("PATH") ?? "");
+        return found is null ? null : _ffmpegCache = found;
+    }
+
+    /// <summary>ffmpeg.exe in the first ABSOLUTE entry of <paramref name="pathEnv"/> that holds
+    /// one. A relative entry (".", "tools") resolves against the current folder, which can be a
+    /// documents folder: it is skipped.</summary>
+    internal static string? FindOnPath(string pathEnv)
+    {
+        foreach (var raw in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
             try
             {
-                string candidate = Path.Combine(dir.Trim().Trim('"'), "ffmpeg.exe");
-                if (File.Exists(candidate)) return _ffmpegCache = candidate;
+                var dir = raw.Trim().Trim('"');
+                if (!Path.IsPathFullyQualified(dir)) continue;
+                string candidate = Path.Combine(dir, "ffmpeg.exe");
+                if (File.Exists(candidate)) return candidate;
             }
             catch { /* malformed PATH entry */ }
         }

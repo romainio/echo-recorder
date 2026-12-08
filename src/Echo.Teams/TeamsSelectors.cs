@@ -6,10 +6,9 @@ namespace Echo.Teams;
 /// All the brittle Teams UI literals (CSS classes, AutomationIds, title heuristics)
 /// live here as configuration, NOT inline in the walk code. The CSS-class selectors
 /// (<c>vdi-frame-occlusion</c>, <c>cw-container</c>, <c>lpccommonweb-hovertarget</c>, …)
-/// break roughly weekly on Teams updates — this record ships sensible defaults and can
+/// break roughly weekly on Teams updates. This record ships sensible defaults and can
 /// be fully overridden from a <c>teams_selectors.json</c> file placed next to the app,
-/// so a UI change is a data edit rather than a recompile. See docs/teams-impl-notes.md
-/// for the "selectors broke → edit teams_selectors.json" runbook.
+/// so a UI change is a data edit rather than a recompile.
 /// </summary>
 public sealed class TeamsSelectors
 {
@@ -32,16 +31,16 @@ public sealed class TeamsSelectors
 
     /// <summary>Folded title segments too generic to be a real meeting subject.
     /// "affichage compact de reunion" / "compact meeting view" is the accessible NAME of
-    /// Teams' compact meeting window (the small floating view). It is NOT a subject: taken
-    /// literally it was saved as the meeting name (seen live 2026-07-16). Reject it so the
-    /// title falls back to the real subject read from another Teams window, or the date name.</summary>
+    /// Teams' compact meeting window (the small floating view). It is NOT a subject: rejecting
+    /// it makes the title fall back to the real subject read from another Teams window, or the
+    /// date name.</summary>
     public string[] GenericTitles { get; set; } =
     {
         "microsoft teams", "teams", "meeting", "reunion", "meet now",
         "reunion maintenant", "nouvelle reunion", "new meeting", "appel", "call",
         "affichage compact de reunion", "affichage compact", "compact meeting view",
         "compact view", "reunion en cours", "meeting in progress",
-        // Join / pre-meeting window states (seen live 2026-07-16: the whole title was
+        // Join / pre-meeting window states (e.g. a whole title such as
         // "Meeting join | Reunion Microsoft Teams | <tenant> | <email> | Microsoft Teams").
         "meeting join", "join meeting", "rejoindre la reunion", "rejoindre une reunion",
         "reunion microsoft teams", "microsoft teams reunion", "pre-join", "prejoin", "lobby",
@@ -61,7 +60,7 @@ public sealed class TeamsSelectors
     /// <summary>
     /// Outlook/Teams decorations stripped from the FRONT of a detected subject (repeatedly,
     /// case-insensitive). Example: "Meeting request - Atlas roadmap
-    /// review" — the real subject starts after the "Meeting request - " chrome.
+    /// review": the real subject starts after the "Meeting request - " chrome.
     /// Accented and unaccented variants are listed explicitly (comparison is ordinal).
     /// </summary>
     public string[] SubjectStripPrefixes { get; set; } =
@@ -86,28 +85,26 @@ public sealed class TeamsSelectors
     /// <summary>
     /// How many control-view ancestor levels (starting at the immediate parent) to search for a
     /// <see cref="NameContainerHints"/> ClassName match when joining a name TextControl to its tile.
-    /// Python checks only the immediate parent (=1); the default 3 tolerates extra wrapper nodes
-    /// in the Teams/Chromium control view without matching unrelated text (audit F1).
+    /// 1 checks only the immediate parent; the default 3 tolerates extra wrapper nodes
+    /// in the Teams/Chromium control view without matching unrelated text.
     /// </summary>
     public int NameContainerAncestorLevels { get; set; } = 3;
 
     /// <summary>
     /// UIA tree view to walk: "raw" (default) or "control".
-    /// MUST stay "raw" to match the Python `uiautomation` lib, whose ViewWalker is
-    /// literally `IUIAutomation.RawViewWalker` (the ControlViewWalker line is commented
-    /// out in the lib's source). Verified live 2026-07-13: on the same running meeting,
-    /// the ControlView exposed a pruned Teams tree (~100 nodes, tiles empty ⇒
-    /// speakers/roster EMPTY) while the raw view exposed the ring tiles and name labels.
+    /// MUST stay "raw": on a running meeting the ControlView exposes a pruned
+    /// Teams tree (~100 nodes, tiles empty ⇒ speakers/roster EMPTY) while the raw view
+    /// exposes the ring tiles and name labels.
     /// </summary>
     public string TreeView { get; set; } = "raw";
 
     /// <summary>Lower-cased filename substrings hinting a native Teams transcript .docx.</summary>
     public string[] TranscriptFilenameHints { get; set; } = { "transcription", "transcript", "teams" };
 
-    /// <summary>Max DFS depth when walking the Teams tree (matches the Python detector).</summary>
+    /// <summary>Max DFS depth when walking the Teams tree.</summary>
     public int MaxDepth { get; set; } = 45;
 
-    /// <summary>Max node count before the DFS stops descending (matches the Python detector).</summary>
+    /// <summary>Max node count before the DFS stops descending.</summary>
     public int NodeCap { get; set; } = 25000;
 
     public const string FileName = "teams_selectors.json";
@@ -137,15 +134,50 @@ public sealed class TeamsSelectors
             var loaded = JsonSerializer.Deserialize<TeamsSelectors>(json, options);
             if (loaded != null)
             {
-                log?.Invoke($"[Echo.Teams] Loaded selector overrides from {path}");
-                return loaded;
+                log?.Invoke($"[Echo.Teams] Loaded selector overrides from {FileName}");
+                return Sanitize(loaded, log);
             }
         }
         catch (Exception ex)
         {
-            log?.Invoke($"[Echo.Teams] Failed to read {path} ({ex.Message}); using built-in defaults.");
+            log?.Invoke($"[Echo.Teams] Failed to read {FileName} ({ex.GetType().Name}); using built-in defaults.");
         }
 
         return new TeamsSelectors();
+    }
+
+    /// <summary>
+    /// A file that parses can still hold a null list ("GenericTitles": null), null
+    /// entries or a negative size, which would make the monitor fail in its constructor and
+    /// take the whole app start with it. Each such value falls back to its built-in default.
+    /// </summary>
+    internal static TeamsSelectors Sanitize(TeamsSelectors s, Action<string>? log = null)
+    {
+        var d = new TeamsSelectors();
+        int fixedValues = 0;
+        foreach (var p in typeof(TeamsSelectors).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+        {
+            if (!p.CanRead || !p.CanWrite) continue;
+            var v = p.GetValue(s);
+            if (p.PropertyType == typeof(string[]))
+            {
+                if (v is not string[] arr) { p.SetValue(s, p.GetValue(d)); fixedValues++; continue; }
+                var clean = arr.Where(x => !string.IsNullOrWhiteSpace(x)).ToArray();
+                if (clean.Length != arr.Length) { p.SetValue(s, clean); fixedValues++; }
+            }
+            else if (p.PropertyType == typeof(string))
+            {
+                if (string.IsNullOrWhiteSpace(v as string)) { p.SetValue(s, p.GetValue(d)); fixedValues++; }
+            }
+            else if (p.PropertyType == typeof(int))
+            {
+                int n = (int)v!;
+                bool mustBePositive = p.Name is nameof(MaxDepth) or nameof(NodeCap);
+                if (n < 0 || (mustBePositive && n == 0)) { p.SetValue(s, p.GetValue(d)); fixedValues++; }
+            }
+        }
+        if (fixedValues > 0)
+            log?.Invoke($"[Echo.Teams] {FileName}: {fixedValues} invalid value(s) replaced by the built-in defaults.");
+        return s;
     }
 }

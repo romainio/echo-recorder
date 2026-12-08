@@ -4,20 +4,18 @@ using System.Text.RegularExpressions;
 namespace Echo.Ai;
 
 /// <summary>
-/// Text-level microphone-echo detection, faithful port of
-/// <c>transcribe.echo_analysis</c>. Kept as a pure, index-based helper (independent
+/// Text-level microphone-echo detection. A pure, index-based helper (independent
 /// of the transcriber's internal segment type) so the thresholds are unit-testable.
 ///
-/// The acoustic AEC (livekit) is a stub in this port, so — exactly like the Python
-/// app when livekit is absent — echo is removed at the text level: a mic-track
+/// The acoustic AEC (livekit) is a stub, so echo is removed at the text level: a mic-track
 /// segment that temporally overlaps a system-track segment AND says (almost) the
 /// same thing is the loudspeaker echo captured by the microphone (no-headset case).
 ///
 /// Two criteria run side by side:
-///  - the original one (difflib ratio between the mic segment and ONE overlapping remote
-///    segment). Its <c>2M/(la+lb)</c> cannot exceed ~0.55 once the mic text is under ~38 %
-///    of the remote text, even when it is entirely contained in it: a short echo of a long
-///    remote turn, or an echo straddling two remote segments, was never caught;
+///  - RATIO: the difflib ratio between the mic segment and ONE overlapping remote segment.
+///    Its <c>2M/(la+lb)</c> cannot exceed ~0.55 once the mic text is under ~38 % of the
+///    remote text, even when it is entirely contained in it, so on its own it misses a short
+///    echo of a long remote turn or an echo straddling two remote segments;
 ///  - CONTAINMENT: the share of the mic words found, in order and compactly, in the
 ///    concatenation of the remote segments overlapping [start-2 s, end+2 s]. Measured on the
 ///    MIC words, so a long mic segment that only partly repeats the remote (the user talking
@@ -71,8 +69,7 @@ public static class EchoDedup
     private static readonly Regex NormWordsRx = new("[^0-9a-zàâäçéèêëîïôöùûüœ ]", RegexOptions.Compiled);
 
     /// <summary>Lowercase, then keep only digits / basic-latin lowercase / a fixed set
-    /// of accented letters / spaces (everything else -&gt; space). Port of
-    /// <c>transcribe._norm_words</c>.</summary>
+    /// of accented letters / spaces (everything else -&gt; space).</summary>
     public static string NormWords(string? t) => NormWordsRx.Replace((t ?? "").ToLowerInvariant(), " ");
 
     /// <summary>
@@ -89,7 +86,7 @@ public static class EchoDedup
     /// <summary>
     /// A mic ('local') segment is echo when EITHER it overlaps a non-local segment by more than
     /// <paramref name="ovFrac"/> of the shorter span AND their normalised texts are at least
-    /// <paramref name="simThr"/> similar (difflib ratio; port of <c>echo_analysis(0.55, 0.3)</c>),
+    /// <paramref name="simThr"/> similar (difflib ratio),
     /// OR it has at least <see cref="ContainmentMinWords"/> words of which at least
     /// <see cref="ContainmentThr"/> are found, in order and compactly, in the concatenated
     /// remote text around it.
@@ -127,7 +124,7 @@ public static class EchoDedup
                 double ov = Overlap(ls, le, rs, re);
                 if (ov <= 0) continue;
                 double rd = re - rs;
-                double denom = Math.Min(dur, rd != 0.0 ? rd : dur);   // Python: min(dur, (re-rs) or dur)
+                double denom = Math.Min(dur, rd != 0.0 ? rd : dur);   // a zero-length remote span falls back to dur
                 bestOv = Math.Max(bestOv, denom > 0 ? ov / denom : 0.0);
                 if (ov > ovFrac * denom)
                 {

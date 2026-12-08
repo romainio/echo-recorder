@@ -4,11 +4,11 @@ using NAudio.CoreAudioApi;
 namespace Echo.Audio.Internal;
 
 /// <summary>
-/// System-track controller with mode selection + automatic fallback. Ports
-/// capture.SystemLoopback. Modes: "endpoint" (default endpoint loopback),
+/// System-track controller with mode selection + automatic fallback.
+/// Modes: "endpoint" (default endpoint loopback),
 /// "process" (Teams process-loopback, endpoint fallback only if no Teams),
 /// "auto" (process-loopback with the anti-Teams-bug guard: fall back to endpoint
-/// if no audible frame after 20 s, or audible-then-muted &gt; 45 s while the
+/// if no audible frame after 6 s, or audible-then-muted &gt; 45 s while the
 /// meeting is active). Fallback rewrites the same canonical system.wav/json with
 /// a fresh clean t0 (no padding).
 /// </summary>
@@ -31,6 +31,8 @@ internal sealed class SystemLoopbackController : ITrack
     private bool _stopped;
     private double _lastReopenPerf = double.NegativeInfinity;
     private int _reopenAttempts;
+    // What AudioGuard changed on the speakers (first change only), put back at Stop.
+    private AudioGuard.GuardResult? _guard;
 
     public string WavPath { get; }
     public string JsonPath { get; }
@@ -102,7 +104,12 @@ internal sealed class SystemLoopbackController : ITrack
 
     private void StartEndpoint(string reason)
     {
-        AudioGuard.EnsureEndpointAudible();
+        var g = AudioGuard.EnsureEndpointAudible();
+        if (g.Changed && _guard is null)
+        {
+            _guard = g;
+            Emit($"[Echo.Audio] system: haut-parleur modifie pour la capture ({g.Describe()}), retabli a l'arret.");
+        }
         _inner = OpenLoopbackResilient();
         _phase = "endpoint";
         Emit(_inner is null
@@ -113,7 +120,7 @@ internal sealed class SystemLoopbackController : ITrack
     /// <summary>
     /// Try the preferred device, then the default render endpoint, then every active
     /// render endpoint; null if none opens (→ mic-only). Removes the empty system.wav
-    /// left by failed attempts. Port of open_loopback_resilient.
+    /// left by failed attempts.
     /// </summary>
     private NAudioTrackRecorder? OpenLoopbackResilient()
     {
@@ -154,17 +161,53 @@ internal sealed class SystemLoopbackController : ITrack
         _switched = true;
         _switchCount++;
         Emit($"repli automatique ({reason}) -> bascule sur le loopback endpoint");
+        bool hadAudible = LastAudibleWall is not null;
         try { _inner?.Stop(); } catch { /* ignore */ }
-        // Remove the (silent) system.wav to restart cleanly on the same name.
-        try { if (File.Exists(WavPath)) File.Delete(WavPath); } catch { /* ignore */ }
+        // The endpoint recorder restarts on the same name. The process track is deleted only
+        // when nothing audible was ever captured; otherwise (participants silent for 45 s
+        // after half an hour of meeting) it is kept aside.
+        var kept = SetAsideProcessTrack(WavPath, JsonPath, hadAudible);
+        if (kept is not null)
+            Emit($"[Echo.Audio] system: piste process-loopback conservee ({Path.GetFileName(kept)}).");
         StartEndpoint("repli endpoint actif");
+    }
+
+    internal const string SetAsideSuffix = "_prefallback";
+
+    /// <summary>
+    /// Clear <paramref name="wavPath"/> for the fallback recorder. A track that held audible
+    /// audio is renamed "system_prefallback.wav" (its sidecar too) instead of being deleted;
+    /// a silent one is deleted. Returns the kept path, or null.
+    /// </summary>
+    internal static string? SetAsideProcessTrack(string wavPath, string jsonPath, bool hadAudible)
+    {
+        if (!File.Exists(wavPath)) return null;
+        if (hadAudible)
+        {
+            var dir = Path.GetDirectoryName(wavPath)!;
+            var stem = Path.GetFileNameWithoutExtension(wavPath);
+            var keptWav = Path.Combine(dir, stem + SetAsideSuffix + ".wav");
+            try
+            {
+                File.Move(wavPath, keptWav, overwrite: false);
+                try
+                {
+                    if (File.Exists(jsonPath))
+                        File.Move(jsonPath, Path.Combine(dir, stem + SetAsideSuffix + ".json"), overwrite: false);
+                }
+                catch { /* the sidecar only helps a manual recovery */ }
+                return keptWav;
+            }
+            catch { /* locked or name taken: fall through to deletion */ }
+        }
+        try { File.Delete(wavPath); } catch { /* ignore */ }
+        return null;
     }
 
     /// <summary>
     /// No loopback opened at start (or after a fallback): retry every
-    /// <see cref="AudioConstants.ReopenIntervalSeconds"/>. Before 2026-10 the system track
-    /// was simply lost for the whole meeting. The new recorder rewrites system.wav/json
-    /// from scratch, so its sidecar carries a fresh, consistent t0 (the transcription
+    /// <see cref="AudioConstants.ReopenIntervalSeconds"/>. The new recorder rewrites
+    /// system.wav/json from scratch, so its sidecar carries a fresh, consistent t0 (the transcription
     /// aligns it like any late-starting track). Logs the first failure and the success only.
     /// </summary>
     private void TryReopen(double nowPerfSeconds)
@@ -204,6 +247,10 @@ internal sealed class SystemLoopbackController : ITrack
 
         if (_mode != "auto" || _switched || _phase != "process") return;
 
+        // A write failure (disk full, WAV size limit) is the FILE, not the process capture:
+        // switching to the endpoint loopback would write to the same disk.
+        if (_inner is NAudioTrackRecorder { WriteFailure: not null }) return;
+
         var innerErr = _inner?.Error;
         if (innerErr is not null)
         {
@@ -217,7 +264,7 @@ internal sealed class SystemLoopbackController : ITrack
         {
             // frames=0 → the loopback never delivered anything (dead capture); frames>0 →
             // it delivered SILENT frames (wrong target, or genuinely nobody spoke yet).
-            // The distinction is the key diagnostic for the recurring live fallbacks.
+            // The distinction is the key diagnostic when this fallback fires.
             var frames = (_inner as TrackRecorderBase)?.FramesWritten ?? -1;
             Fallback($"aucune trame audible apres {AudioConstants.FirstAudibleDeadlineSeconds:0}s (trames recues={frames})");
             return;
@@ -239,6 +286,13 @@ internal sealed class SystemLoopbackController : ITrack
     {
         lock (_gate) _stopped = true;
         try { _inner?.Stop(); } catch { /* ignore */ }
+        var g = _guard;
+        _guard = null;
+        if (g is not null)
+        {
+            var line = AudioGuard.Restore(g);
+            if (line is not null) Emit($"[Echo.Audio] system: {line}.");
+        }
     }
 
     public TrackResult ToResult() =>

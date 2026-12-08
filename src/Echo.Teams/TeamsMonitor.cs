@@ -15,12 +15,12 @@ namespace Echo.Teams;
 
 /// <summary>
 /// UI-Automation driven Teams awareness (bot-free): meeting detection, meeting subject +
-/// roster, active-speaker watch, and Teams PIDs. Faithful C# port of
-/// <c>teams_speaker.py</c> using FlaUI (UIA3) with per-thread MTA COM init.
+/// roster, active-speaker watch, and Teams PIDs, using FlaUI (UIA3) with per-thread
+/// MTA COM init.
 ///
 /// Prerequisite: <c>WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--force-renderer-accessibility</c>
 /// must be set and Teams restarted, otherwise the accessibility tree is nearly empty
-/// (see <see cref="TeamsEnvironment"/> and docs/teams-impl-notes.md).
+/// (see <see cref="TeamsEnvironment"/>).
 /// </summary>
 public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
 {
@@ -42,7 +42,7 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
-        // ensure_ascii=False equivalent: keep accented names literal.
+        // Keep accented names literal.
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
     };
 
@@ -71,11 +71,14 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
     // ─────────────────────────────────────────────────────────────────────────
 
     /// <inheritdoc/>
-    public bool InMeeting()
+    public bool InMeeting() => ReadInMeeting() ?? false;
+
+    /// <inheritdoc/>
+    public bool? ReadInMeeting()
     {
         try
         {
-            return _worker.Invoke(a =>
+            return _worker.Invoke<bool?>(a =>
             {
                 var pids = TeamsPidSet();
                 foreach (var w in FindTeamsWindows(a, pids))
@@ -91,10 +94,10 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
         }
         catch (Exception ex)
         {
-            // A UIA read failure is "undecided" — the orchestrator must not count this as an
-            // absence. We return false but the debounced stop logic upstream tolerates flicker.
-            _log?.Invoke($"[Echo.Teams] InMeeting read failed (undecided): {ex.Message}");
-            return false;
+            // A UIA read failure is "undecided": the auto-stop does not count it as an absence,
+            // so a run of failed reads never stops the recording.
+            _log?.Invoke($"[Echo.Teams] InMeeting read failed (undecided): {ex.GetType().Name}");
+            return null;
         }
     }
 
@@ -179,26 +182,27 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
         var tcs = new TaskCompletionSource();
         var thread = new Thread(() =>
         {
-            UIA3Automation? automation = null;
             try
             {
-                automation = new UIA3Automation();
-                WatchLoop(automation, sessionDir, ct);
-                tcs.TrySetResult();
+                // A UIA error must not end speaker tracking for the rest of the meeting:
+                // the loop restarts, with a fresh automation, a bounded number of times;
+                // a restart appends to speakers/roster instead of truncating them.
+                RunWithRestarts(attempt =>
+                {
+                    UIA3Automation? automation = null;
+                    try
+                    {
+                        automation = new UIA3Automation();
+                        WatchLoop(automation, sessionDir, ct, append: attempt > 0);
+                    }
+                    finally
+                    {
+                        try { automation?.Dispose(); } catch { /* ignore */ }
+                    }
+                }, ct, _log, MaxWatchRestarts, TimeSpan.FromSeconds(2));
             }
-            catch (OperationCanceledException)
-            {
-                tcs.TrySetResult();
-            }
-            catch (Exception ex)
-            {
-                _log?.Invoke($"[Echo.Teams] Watch loop failed: {ex.Message}");
-                tcs.TrySetResult(); // never fault the caller — audio recording is independent
-            }
-            finally
-            {
-                try { automation?.Dispose(); } catch { /* ignore */ }
-            }
+            catch { /* never fault the caller: audio recording is independent */ }
+            tcs.TrySetResult();
         })
         {
             IsBackground = true,
@@ -209,16 +213,44 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
         return tcs.Task;
     }
 
-    private void WatchLoop(UIA3Automation automation, string sessionDir, CancellationToken ct)
+    /// <summary>Restarts allowed for the watch loop of one meeting.</summary>
+    internal const int MaxWatchRestarts = 5;
+
+    /// <summary>Run <paramref name="body"/> (given the attempt number, 0 first), and run it again
+    /// after an error, at most <paramref name="maxRestarts"/> times, waiting
+    /// <paramref name="pause"/> in between. Cancellation ends it quietly. Errors are logged by
+    /// type only.</summary>
+    internal static void RunWithRestarts(Action<int> body, CancellationToken ct, Action<string>? log,
+                                         int maxRestarts, TimeSpan pause)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { body(attempt); return; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                if (ct.IsCancellationRequested) return;
+                if (attempt >= maxRestarts)
+                {
+                    log?.Invoke($"[Echo.Teams] Watch loop failed ({ex.GetType().Name}) after {maxRestarts} restart(s): speaker tracking stops for this meeting.");
+                    return;
+                }
+                log?.Invoke($"[Echo.Teams] Watch loop failed ({ex.GetType().Name}), restart {attempt + 1}/{maxRestarts}.");
+                if (pause > TimeSpan.Zero && ct.WaitHandle.WaitOne(pause)) return;
+            }
+        }
+    }
+
+    private void WatchLoop(UIA3Automation automation, string sessionDir, CancellationToken ct, bool append = false)
     {
         Directory.CreateDirectory(sessionDir);
-        // Walker for this thread's automation, reused for every tick (raw view = Python parity).
+        // Walker for this thread's automation, reused for every tick.
         var walker = WalkerFor(automation);
         string speakersPath = SessionLayout.ForWrite(sessionDir, SessionLayout.Speakers);
         string rosterPath = SessionLayout.ForWrite(sessionDir, SessionLayout.Roster);
         string titlePath = SessionLayout.ForWrite(sessionDir, SessionLayout.MeetingTitle);
 
-        // interval 0.5s ⇒ roster snapshot every 20 ticks (~10 s), matching the Python cadence.
+        // interval 0.5s ⇒ roster snapshot every 20 ticks (~10 s).
         const double interval = 0.5;
         int rosterEvery = Math.Max(1, (int)Math.Round(20 * 0.5 / Math.Max(0.1, interval)));
 
@@ -235,9 +267,9 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
         string lastAcquiredName = "";
 
         using var speakersW = new StreamWriter(
-            new FileStream(speakersPath, FileMode.Create, FileAccess.Write, FileShare.Read), Utf8NoBom) { AutoFlush = true };
+            new FileStream(speakersPath, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read), Utf8NoBom) { AutoFlush = true };
         using var rosterW = new StreamWriter(
-            new FileStream(rosterPath, FileMode.Create, FileAccess.Write, FileShare.Read), Utf8NoBom) { AutoFlush = true };
+            new FileStream(rosterPath, append ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read), Utf8NoBom) { AutoFlush = true };
 
         AutomationElement? window = null;
 
@@ -257,7 +289,7 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
                     if (name != lastAcquiredName)
                     {
                         lastAcquiredName = name;
-                        _log?.Invoke($"[Echo.Teams] Meeting window acquired: {name}");
+                        _log?.Invoke($"[Echo.Teams] Meeting window acquired (title {(name ?? "").Length} chars)");   // never the title
                     }
                 }
             }
@@ -295,7 +327,7 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
                 }
                 catch (Exception ex)
                 {
-                    // Window closed/recreated -> re-acquire next tick (exactly like Python watch()).
+                    // Window closed/recreated -> re-acquire next tick.
                     _log?.Invoke($"[Echo.Teams] Read failed, re-acquiring window: {ex.Message}");
                     window = null;
                 }
@@ -325,7 +357,7 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
             // First non-generic subject → meeting_title.txt (Teams exposes it ~1s late).
             // Scan ALL Teams windows, not just the tracked meeting window: in compact
             // meeting view the tracked window is named "Affichage compact de reunion"
-            // (now folded as generic), while the MAIN Teams window title bar still reads
+            // (folded as generic), while the MAIN Teams window title bar still reads
             // "<Subject> | Microsoft Teams". Reading every window's title recovers the subject.
             if (!titleDone)
             {
@@ -338,7 +370,7 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
                     {
                         File.WriteAllText(titlePath, cand, Utf8NoBom);
                         titleDone = true;
-                        _log?.Invoke($"[Echo.Teams] Meeting subject detected: {cand}");
+                        _log?.Invoke($"[Echo.Teams] Meeting subject detected ({cand.Length} chars)");   // never the subject
                     }
                 }
                 catch { /* ignore */ }
@@ -379,15 +411,13 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
     }
 
     // ─────────────────────────────────────────────────────────────────────────
-    //  Health-check (self-test analogous to `teams_speaker.py --dump`)
+    //  Health-check (self-test)
     // ─────────────────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// The tree walker used for EVERY Teams walk. Defaults to the RAW view because the
-    /// Python `uiautomation` lib walks `IUIAutomation.RawViewWalker` (its ControlViewWalker
-    /// line is commented out in the lib source) — with the ControlView, Chromium exposes a
-    /// pruned tree where participant tiles are empty and speakers/roster come back EMPTY
-    /// (observed live 2026-07-13). Override via "TreeView" in teams_selectors.json.
+    /// The tree walker used for EVERY Teams walk. Defaults to the RAW view because, with the
+    /// ControlView, Chromium exposes a pruned tree where participant tiles are empty and
+    /// speakers/roster come back EMPTY. Override via "TreeView" in teams_selectors.json.
     /// </summary>
     private FlaUI.Core.ITreeWalker WalkerFor(FlaUI.Core.AutomationBase a) =>
         string.Equals(_sel.TreeView, "control", StringComparison.OrdinalIgnoreCase)
@@ -487,7 +517,7 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
         if (pids.Count == 0) return result;
         try
         {
-            // Raw-view walk (mirrors Python root.GetChildren(), whose lib walks RawViewWalker).
+            // Top-level windows of the desktop, through the configured walker (raw view by default).
             var walker = WalkerFor(automation);
             var desktop = automation.GetDesktop();
             foreach (var w in Uia.Children(desktop, walker))
@@ -510,8 +540,8 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
         var pool = meeting.Count > 0 ? meeting : wins;
         // Prefer the REAL meeting window: hangup button present (the authoritative in-call
         // marker) beats everything; non-compact beats the compact floating tile, whose UIA
-        // tree has no participant tiles at all (seen live 2026-07-16: roster/speakers empty
-        // for a whole meeting because the compact window had been picked). Area only breaks ties.
+        // tree has no participant tiles at all (picking it leaves roster/speakers empty for the
+        // whole meeting). Area only breaks ties.
         return pool.OrderByDescending(MeetingWindowScore).ThenByDescending(Uia.Area).First();
     }
 
@@ -588,7 +618,7 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
         foreach (var (el, _, parent) in Uia.Descendants(window, walker, _sel.MaxDepth, _sel.NodeCap))
         {
             var cls = Uia.ClassNameLower(el);
-            // 'vdi-occlusion' (name pill) != 'vdi-frame-occlusion' (speaker ring) — match the full ring class.
+            // 'vdi-occlusion' (name pill) != 'vdi-frame-occlusion' (speaker ring): match the full ring class.
             if (cls.Contains(ring))
             {
                 var r = Uia.Rect(el);
@@ -623,7 +653,7 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
                     {
                         raw_name = nm,
                         cue = _sel.ActiveSpeakerRingClass,
-                        ctype = "GroupControl",   // hard-coded literal (not read from the tile), matching the Python shape
+                        ctype = "GroupControl",   // hard-coded literal (not read from the tile)
                         automation_id = "",
                         @class = _sel.ActiveSpeakerRingClass,
                     });
@@ -644,13 +674,13 @@ public sealed class TeamsMonitor : ITeamsMonitor, IDisposable
 
     /// <summary>
     /// Pure title-resolution: extract the meeting subject from a Teams window title, or null.
-    /// Two shapes are handled (both seen live):
+    /// Two shapes are handled:
     ///  - Plain "&lt;Subject&gt; | Microsoft Teams" -> first non-generic, non-email segment.
     ///  - Account/JOIN-decorated "&lt;X&gt; | Reunion Microsoft Teams | &lt;tenant&gt; | &lt;email&gt; |
     ///    Microsoft Teams" (detected by an email-bearing segment): ONLY the leading segment can
     ///    be a real subject; every later segment is org/account chrome. On the join screen the
     ///    lead is itself generic ("Meeting join"), so nothing is returned and polling continues
-    ///    until the real "&lt;Subject&gt; | Microsoft Teams" title appears (2026-07-16 regression).
+    ///    until the real "&lt;Subject&gt; | Microsoft Teams" title appears.
     /// Extracted as a pure function so it is unit-testable without a live UIA tree.
     /// <paramref name="foldedGenerics"/> must already be folded via <see cref="Fold"/>.
     /// </summary>

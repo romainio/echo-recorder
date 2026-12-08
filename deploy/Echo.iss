@@ -1,4 +1,4 @@
-﻿; Echo.iss: one-file installer (Echo-Setup.exe), built by publish.ps1 with Inno Setup 6:
+﻿; Echo.iss: one-file installer (Echo-Setup.exe), built with Inno Setup 6:
 ;   ISCC.exe /DAppVer=5.8.1 /DStageDir=<publish folder> /DOutDir=<output folder> deploy\Echo.iss
 ;
 ; Per-user, no admin: files go to %LOCALAPPDATA%\Programs\Echo, the folder the updater and

@@ -108,7 +108,7 @@ inferior derecha para **cambiar su ancho**. La altura se adapta al contenido.
 |---|---|
 | **Pin** | Mantiene el widget delante (por defecto). Otro clic lo deja pasar detrás de otras ventanas. |
 | **Fold into rail** | Pliega el widget en una barra vertical fina. Útil cuando compartes pantalla. |
-| **Hide** | Oculta el widget. La grabación continúa. El botón "Widget" del banner lo recupera. |
+| **Hide** | Oculta el widget. La grabación continúa. Para recuperarlo: clic derecho en el icono de Echo junto al reloj > "Show the widget", o el botón "Widget" del banner. |
 
 **Notas y última captura**
 
@@ -229,8 +229,10 @@ propia clave**. La clave se guarda cifrada en tu PC (DPAPI de Windows).
   funciona.
 - Los modelos con la etiqueta **Free** usan la oferta gratuita del proveedor. Activa **"Show model
   details"** para ver y cambiar el modelo de cada tarea.
-- **Automatic fallback** (activo por defecto): si un proveedor está saturado o rechaza el modelo,
-  Echo pasa al otro proveedor que tenga clave.
+- **Automatic fallback** (desactivado por defecto desde la 5.10): si lo activas en **Settings >
+  Providers**, Echo pasa al otro proveedor que tenga clave cuando el primero está saturado o
+  rechaza el modelo. Desactivado, una reunión nunca sale del proveedor elegido: espera y Echo
+  reintenta.
 - Consejo: configura dos proveedores (por ejemplo Mistral y Cloudflare). Si uno falla, el otro toma
   el relevo.
 
@@ -281,7 +283,7 @@ Usa una clave de la consola API. Una clave creada para otros productos de Mistra
 |---|---|---|
 | 401 | Clave errónea, revocada o caducada | Crea una clave nueva y pégala otra vez. |
 | 402 | Hace falta un pago | Añade un medio de pago en la consola, o usa otro proveedor. |
-| 429 | Demasiadas peticiones, o cuota alcanzada | Espera. Echo reintenta y luego pasa al otro proveedor. |
+| 429 | Demasiadas peticiones, o cuota alcanzada | Espera. Echo reintenta; con Automatic fallback activo, pasa luego al otro proveedor. |
 | 429 con "0 peticiones por minuto" | Modelo fuera de tu plan | Elige un modelo **Free**. Echo lo hace solo. |
 
 <a id="cloudflare"></a>
@@ -372,7 +374,7 @@ te dio los permisos. Pídeselos, o usa una cuenta personal.
 | Error | Significado | Qué hacer |
 |---|---|---|
 | 400 / 403 | Clave no válida o no autorizada para la Gemini API | Revisa las restricciones de la clave, o crea una nueva. |
-| 429 | Cuota del proyecto alcanzada | Espera al reinicio, o cambia de motor. Echo pasa al otro solo. |
+| 429 | Cuota del proyecto alcanzada | Espera al reinicio, o cambia de motor. Con Automatic fallback activo, Echo pasa al otro solo. |
 
 <a id="openrouter"></a>
 
@@ -403,13 +405,17 @@ Gemini para la transcripción.
 Algunos modelos gratuitos funcionan en proveedores que pueden guardar o usar tus peticiones. Decides
 qué aceptas en [openrouter.ai/settings/privacy](https://openrouter.ai/settings/privacy).
 
+Echo también puede pedir a OpenRouter que use solo proveedores que no recogen tus datos:
+**Settings > Providers > "OpenRouter: deny data collection"** (desactivado por defecto). Algunos
+modelos, incluidos los gratuitos, pueden quedarse entonces sin proveedor: Echo lo indica.
+
 **Errores frecuentes**
 
 | Error | Significado | Qué hacer |
 |---|---|---|
 | 503 o "No endpoints found matching your data policy" | Tus ajustes de privacidad bloquean todos los proveedores de este modelo gratuito | En openrouter.ai/settings/privacy, permite los proveedores gratuitos que pueden entrenar con los datos, o elige otro modelo. |
 | 402 | Saldo negativo (incluso con modelos `:free`) | Añade crédito, o usa otro proveedor. |
-| 429 | Cuota por minuto o por día alcanzada | Espera. Echo reintenta y luego pasa al otro proveedor. |
+| 429 | Cuota por minuto o por día alcanzada | Espera. Echo reintenta; con Automatic fallback activo, pasa luego al otro proveedor. |
 
 <a id="troubleshooting"></a>
 
@@ -418,7 +424,7 @@ qué aceptas en [openrouter.ai/settings/privacy](https://openrouter.ai/settings/
 - **La transcripción falla.** Revisa la clave (Settings > Providers > **"Test"**) y tu cuota con el
   proveedor. El detalle está en `echo.log`, en `%LOCALAPPDATA%\Echo`.
 - **Saturado (429).** La clave llegó a su límite o el servicio está cargado. Echo reintenta unos dos
-  minutos, pasa al otro proveedor si tiene clave, y luego marca la reunión "Waiting for API" y
+  minutos, pasa al otro proveedor si Automatic fallback está activo y tiene clave, y luego marca la reunión "Waiting for API" y
   reintenta a los 10, 30 y 60 minutos. Una transcripción ya hecha nunca se pierde.
 - **"Model unavailable on this key's tier" (403).** Tu clave no tiene acceso a ese modelo. En
   Settings > Providers, activa "Show model details" y elige un modelo **Free**, o cambia de
@@ -428,10 +434,14 @@ qué aceptas en [openrouter.ai/settings/privacy](https://openrouter.ai/settings/
 - **Espacio en disco.** Settings > Storage muestra lo que pesan tus grabaciones. Una hora pesa
   alrededor de 1 GB mientras se graba, luego el audio se archiva en MP3. **"Clean up"** aplica ya las
   reglas de conservación. Transcripciones, actas, notas y MP3 de escucha nunca se borran.
-- **"A recording is already running".** Una grabación a la vez. Si el widget desapareció, usa el
-  atajo de teclado o el icono junto al reloj para parar.
-- **Sin nombres de oradores.** Echo activa la opción de Teams necesaria en el primer arranque. Luego
-  **cierra Teams del todo una vez** (clic derecho en el icono de Teams > Quit) y vuelve a abrirlo.
+- **"A recording is already running".** Una grabación a la vez. Si el widget desapareció, haz clic
+  derecho en el icono de Echo junto al reloj: "Show the widget" lo recupera y "Stop and process"
+  detiene la grabación. El atajo de teclado también funciona.
+- **Sin nombres de oradores.** El nuevo Teams solo da el nombre de quien habla si la variable de
+  entorno de Windows `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` contiene
+  `--force-renderer-accessibility`. **Settings > Recording > "Teams speaker names"** indica si
+  está activa y cómo crearla. Luego **cierra Teams del todo una vez** (clic derecho en el icono de
+  Teams > Quit) y vuelve a abrirlo.
 - **Participantes no detectados (vista compacta).** Si la reunión está reducida a la **pequeña
   ventana flotante**, Teams no muestra ni participantes ni quién habla. Mantén la **ventana de la
   reunión grande**, al menos de vez en cuando.
@@ -439,7 +449,12 @@ qué aceptas en [openrouter.ai/settings/privacy](https://openrouter.ai/settings/
   grabación sigue solo con el micrófono.
 - **Falta tu voz.** Comprueba que el **micrófono** correcto era el predeterminado de Windows y que
   Teams no lo usaba en exclusiva. El audio se conserva: "Re-run transcription" lo intenta de nuevo.
-- **La ventana desapareció.** Echo sigue en el **área de notificación**. Pulsa su icono.
+- **El widget desapareció.** Estaba oculto, detrás de otras ventanas o en una pantalla desconectada.
+  Clic derecho en el icono de Echo junto al reloj > **"Show the widget"**: vuelve al frente, siempre
+  en el mismo sitio, abajo a la derecha de la pantalla, justo encima del reloj. Luego puedes
+  arrastrarlo a otro lugar.
+- **La ventana desapareció.** Echo sigue en el **área de notificación**. Haz doble clic en su icono,
+  o vuelve a abrir Echo desde el menú Inicio.
 - **Actualizaciones.** Al arrancar, Echo busca una versión nueva en GitHub y te la propone
   (Settings > General > "Check on startup"). **"Check now"** lo comprueba en el acto. Si algo falla
   tras una actualización, **"Previous version"** restaura la instalación anterior.

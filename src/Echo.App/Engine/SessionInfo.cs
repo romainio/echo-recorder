@@ -6,8 +6,7 @@ using Echo.Core.Storage;
 namespace Echo.App.Engine;
 
 /// <summary>
-/// Writes the human-readable <c>Infos réunion.txt</c> sidecar into a session folder
-/// (faithful port of <c>tray_app.write_session_info</c> + <c>_session_attendees</c>).
+/// Writes the human-readable <c>Infos réunion.txt</c> sidecar into a session folder.
 /// Stable filename regardless of UI language, so switching language never creates a
 /// duplicate. Content: name, type (Teams / physical), date, duration, attendees.
 /// </summary>
@@ -15,8 +14,7 @@ public static class SessionInfo
 {
     public const string InfoFile = SessionLayout.Info;
 
-    // Month names, generic-name list, attendees and duration are SessionQuery's (one copy).
-    private static string[] FrMonths => SessionQuery.FrMonths;
+    // Month names (SessionQuery.MonthShort), generic-name list, attendees and duration come from SessionQuery.
     private static HashSet<string> GenericNames => SessionQuery.GenericNames;
 
     private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
@@ -56,7 +54,7 @@ public static class SessionInfo
             {
                 var d = parts[0];
                 int y = int.Parse(d[..4]), mo = int.Parse(d.Substring(4, 2)), da = int.Parse(d.Substring(6, 2));
-                dateDisp = $"{da} {FrMonths[mo - 1]} {y}" + (string.IsNullOrEmpty(hhmm) ? "" : $" · {hhmm}");
+                dateDisp = $"{da} {SessionQuery.MonthShort(mo, i18n.Lang)} {y}" + (string.IsNullOrEmpty(hhmm) ? "" : $" · {hhmm}");
             }
             catch { dateDisp = hhmm; }
         }

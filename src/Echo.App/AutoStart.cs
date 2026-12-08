@@ -4,8 +4,8 @@ namespace Echo.App;
 
 /// <summary>
 /// Launch-at-logon toggle via the HKCU Run key (admin-free, mirrors settings.autostart).
-/// The spec allows either a Startup-folder Echo.lnk or a registry Run value; the Run
-/// key avoids COM shell-link interop. See docs/contract/platform.md §8.
+/// A registry Run value is used rather than a Startup-folder Echo.lnk: it avoids COM
+/// shell-link interop.
 /// </summary>
 public static class AutoStart
 {

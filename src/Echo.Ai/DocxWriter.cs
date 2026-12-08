@@ -7,9 +7,9 @@ namespace Echo.Ai;
 /// <summary>
 /// Minimal .docx writer for the minutes, built on the OpenXML SDK. OpenXML has no
 /// implicit Heading/List/Table styles, so we inject a styles part (Heading1/2), a
-/// numbering part (disc bullet) and explicit table borders. Mirrors the python-docx
-/// layout in <c>minutes.py</c> (title, Date/Attendees, section headings, bullets,
-/// 3-column next-steps table with a bold header row and TBC defaults).
+/// numbering part (disc bullet) and explicit table borders. Layout: title,
+/// Date/Attendees, section headings, bullets, 3-column next-steps table with a bold
+/// header row and TBC defaults.
 /// </summary>
 public static class DocxWriter
 {
@@ -27,10 +27,9 @@ public static class DocxWriter
 
         var L = data.Labels;
 
-        // python-docx applies minutes._plain everywhere (strip **/__, em/en dash -> comma,
-        // HTML-unescape). The .eml (Esc) and .md (Plain) writers already do; the docx writer
-        // did NOT, so French labels such as "3. Points d&rsquo;arbitrage" and any model **bold**
-        // leaked through verbatim. Normalise every string, exactly like write_docx.
+        // Every string goes through MinutesGenerator.Plain (strip **/__, em/en dash -> comma,
+        // HTML-unescape), like the .eml (Esc) and .md (Plain) writers, so French labels such as
+        // "3. Points d&rsquo;arbitrage" and any model **bold** never leak through verbatim.
         string P(string? s) => MinutesGenerator.Plain(s);
 
         body.Append(Heading(P(data.Subject.Length > 0 ? data.Subject : "Minutes"), "Heading1"));
@@ -66,18 +65,18 @@ public static class DocxWriter
     private static Paragraph Heading(string text, string styleId)
     {
         var p = new Paragraph(new ParagraphProperties(new ParagraphStyleId { Val = styleId }));
-        p.Append(new Run(new Text(text) { Space = SpaceProcessingModeValues.Preserve }));
+        p.Append(new Run(new Text(XmlSafe(text)) { Space = SpaceProcessingModeValues.Preserve }));
         return p;
     }
 
     private static Paragraph Para(string text)
-        => new(new Run(new Text(text ?? "") { Space = SpaceProcessingModeValues.Preserve }));
+        => new(new Run(new Text(XmlSafe(text)) { Space = SpaceProcessingModeValues.Preserve }));
 
     private static Paragraph LabelValue(string label, string value)
     {
         var p = new Paragraph();
-        p.Append(new Run(new RunProperties(new Bold()), new Text(label) { Space = SpaceProcessingModeValues.Preserve }));
-        p.Append(new Run(new Text(value) { Space = SpaceProcessingModeValues.Preserve }));
+        p.Append(new Run(new RunProperties(new Bold()), new Text(XmlSafe(label)) { Space = SpaceProcessingModeValues.Preserve }));
+        p.Append(new Run(new Text(XmlSafe(value)) { Space = SpaceProcessingModeValues.Preserve }));
         return p;
     }
 
@@ -89,10 +88,10 @@ public static class DocxWriter
         var title = MinutesGenerator.Plain(it.Title);
         var desc = MinutesGenerator.Plain(it.Description);
         if (title.Length > 0)
-            p.Append(new Run(new RunProperties(new Bold()), new Text($"{title}: ") { Space = SpaceProcessingModeValues.Preserve }));
-        p.Append(new Run(new Text(desc) { Space = SpaceProcessingModeValues.Preserve }));
+            p.Append(new Run(new RunProperties(new Bold()), new Text(XmlSafe($"{title}: ")) { Space = SpaceProcessingModeValues.Preserve }));
+        p.Append(new Run(new Text(XmlSafe(desc)) { Space = SpaceProcessingModeValues.Preserve }));
         if (!string.IsNullOrEmpty(it.Ts))
-            p.Append(new Run(new Text($" [{it.Ts}]") { Space = SpaceProcessingModeValues.Preserve }));
+            p.Append(new Run(new Text(XmlSafe($" [{it.Ts}]")) { Space = SpaceProcessingModeValues.Preserve }));
         return p;
     }
 
@@ -129,10 +128,32 @@ public static class DocxWriter
         foreach (var c in cells)
         {
             var runProps = bold ? new RunProperties(new Bold()) : new RunProperties();
-            var para = new Paragraph(new Run(runProps, new Text(c ?? "") { Space = SpaceProcessingModeValues.Preserve }));
+            var para = new Paragraph(new Run(runProps, new Text(XmlSafe(c)) { Space = SpaceProcessingModeValues.Preserve }));
             row.Append(new TableCell(para));
         }
         return row;
+    }
+
+    // ── XML safety ─────────────────────────────────────────────────────────────
+
+    /// <summary>Drop the characters XML 1.0 cannot hold (C0 controls other than tab / CR / LF,
+    /// U+FFFE / U+FFFF, unpaired surrogates). One stray control character in the model's text
+    /// would make the whole .docx unwritable (the OpenXML writer throws on it).</summary>
+    internal static string XmlSafe(string? s)
+    {
+        if (string.IsNullOrEmpty(s)) return "";
+        var sb = new System.Text.StringBuilder(s.Length);
+        for (int i = 0; i < s.Length; i++)
+        {
+            char c = s[i];
+            if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
+            {
+                sb.Append(c).Append(s[++i]);
+                continue;
+            }
+            if (System.Xml.XmlConvert.IsXmlChar(c)) sb.Append(c);
+        }
+        return sb.ToString();
     }
 
     // ── parts: styles + numbering ────────────────────────────────────────────

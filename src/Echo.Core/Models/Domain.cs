@@ -4,8 +4,7 @@ namespace Echo.Core.Models;
 
 /// <summary>
 /// A single monotonic anchor shared by every track and the speaker watcher, so
-/// audio timelines and speakers.jsonl align. Mirrors the Python session clock
-/// {wall0, perf0_ns} captured once at Recorder.start.
+/// audio timelines and speakers.jsonl align. Captured once when the recording starts.
 /// </summary>
 public readonly record struct CaptureClock(long PerfTimestamp, DateTime WallUtc)
 {

@@ -9,32 +9,36 @@ namespace Echo.Teams;
 
 /// <summary>
 /// Parses a native Teams transcript export (.docx "Transcription de la réunion" or .vtt)
-/// into normalized <see cref="TranscriptTurn"/>s. Faithful port of <c>teams_transcript.py</c>:
-/// same turn regex (no word boundary after the timestamp — the .docx glues text to the
-/// time), same speaker-line filtering, same consecutive-same-speaker merge.
+/// into normalized <see cref="TranscriptTurn"/>s: turn regex (no word boundary after the
+/// timestamp: the .docx glues text to the time), speaker-line filtering, and merge of
+/// consecutive turns by the same speaker.
 /// </summary>
 public sealed class TeamsTranscriptImporter : ITeamsTranscriptImporter
 {
+    // An imported file is user input; no expression may run without a bound.
+    // Declared first: static fields initialise in textual order.
+    private static readonly TimeSpan RxTimeout = TimeSpan.FromSeconds(2);
+
     // "Name  M:SS text" / "Name  MM:SS text" / "Name  H:MM:SS text".
     // No \b after the timestamp: in the Teams .docx the text is glued to the time ("0:03module…").
     private static readonly Regex TurnRe =
-        new(@"^(?<spk>.+?)\s+(?<ts>\d{1,2}:\d{2}(?::\d{2})?)(?<text>.*)$", RegexOptions.Singleline | RegexOptions.Compiled);
+        new(@"^(?<spk>.+?)\s+(?<ts>\d{1,2}:\d{2}(?::\d{2})?)(?<text>.*)$", RegexOptions.Singleline | RegexOptions.Compiled, RxTimeout);
 
-    private static readonly Regex FourDigitRe = new(@"\d{4}", RegexOptions.Compiled);
-    private static readonly Regex AlphaRe = new(@"[A-Za-zÀ-ÿ]", RegexOptions.Compiled);
-    private static readonly Regex VttStartRe = new(@"(\d{1,2}:\d{2}:\d{2})[.,]\d+\s*-->", RegexOptions.Compiled);
-    private static readonly Regex VttVoiceRe = new(@"<v\s+([^>]+)>", RegexOptions.Compiled);
-    private static readonly Regex VttVoiceTagRe = new(@"</?v[^>]*>", RegexOptions.Compiled);
-    private static readonly Regex AnyTagRe = new(@"<[^>]+>", RegexOptions.Compiled);
-    private static readonly Regex BareNumberRe = new(@"^\d+$", RegexOptions.Compiled);
-    private static readonly Regex BlankLineSplitRe = new(@"\n\s*\n", RegexOptions.Compiled);
+    private static readonly Regex FourDigitRe = new(@"\d{4}", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex AlphaRe = new(@"[A-Za-zÀ-ÿ]", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex VttStartRe = new(@"(\d{1,2}:\d{2}:\d{2})[.,]\d+\s*-->", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex VttVoiceRe = new(@"<v\s+([^>]+)>", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex VttVoiceTagRe = new(@"</?v[^>]*>", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex AnyTagRe = new(@"<[^>]+>", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex BareNumberRe = new(@"^\d+$", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex BlankLineSplitRe = new(@"\n\s*\n", RegexOptions.Compiled, RxTimeout);
 
-    // ── meta extraction (parity with teams_transcript.py parse_docx/parse_vtt) ──
+    // ── meta extraction ──
     // Teams .docx title suffix "-YYYYMMDD_HHMMSS-" and the "Transcription de la réunion" boilerplate.
-    private static readonly Regex TitleSuffixRe = new(@"-\d{8}_\d{6}-", RegexOptions.Compiled);
-    private static readonly Regex TranscriptionBoilerplateRe = new(@"-?Transcription de la r|Transcription", RegexOptions.Compiled);
-    private static readonly Regex MultiSpaceRe = new(@"\s+", RegexOptions.Compiled);
-    private static readonly Regex DateRe = new(@"(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\.?\s+(\d{4})", RegexOptions.Compiled);
+    private static readonly Regex TitleSuffixRe = new(@"-\d{8}_\d{6}-", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex TranscriptionBoilerplateRe = new(@"-?Transcription de la r|Transcription", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex MultiSpaceRe = new(@"\s+", RegexOptions.Compiled, RxTimeout);
+    private static readonly Regex DateRe = new(@"(\d{1,2})\s+([A-Za-zÀ-ÿ]+)\.?\s+(\d{4})", RegexOptions.Compiled, RxTimeout);
 
     private static readonly Dictionary<string, int> Months = new(StringComparer.Ordinal)
     {
@@ -87,13 +91,12 @@ public sealed class TeamsTranscriptImporter : ITeamsTranscriptImporter
 
     /// <summary>
     /// Reads the transcript's own meeting name + date without parsing turns. This is a class
-    /// method (NOT on <see cref="ITeamsTranscriptImporter"/>) so the interface stays unchanged;
-    /// the minutes/CR pipeline in the App layer can call it to seed the CR header, mirroring
-    /// what <c>teams_transcript.py</c> <c>parse_docx</c>/<c>parse_vtt</c> return as <c>meta</c>.
+    /// method, not part of <see cref="ITeamsTranscriptImporter"/>; the minutes pipeline in the
+    /// App layer can call it to seed the minutes header.
     /// For .docx: name = 1st paragraph minus the "-YYYYMMDD_HHMMSS-" suffix and the
     /// "Transcription de la réunion" boilerplate; date = first FR/EN date in the first 6
     /// paragraphs, normalised to "D MonthName YYYY". For .vtt: name = file basename, no date.
-    /// Never throws — returns (null, null) on any error or unsupported extension.
+    /// Never throws: returns (null, null) on any error or unsupported extension.
     /// </summary>
     public TeamsTranscriptMeta TryReadMeta(string path)
     {
@@ -166,8 +169,7 @@ public sealed class TeamsTranscriptImporter : ITeamsTranscriptImporter
 
         foreach (var p in body.Descendants<Paragraph>())
         {
-            // InnerText concatenates all <w:t> run texts and decodes XML entities — equivalent
-            // to the Python join-runs-then-unescape step.
+            // InnerText concatenates all <w:t> run texts and decodes XML entities.
             var line = p.InnerText;
             if (!string.IsNullOrWhiteSpace(line))
                 paragraphs.Add(line.Trim());
@@ -212,7 +214,7 @@ public sealed class TeamsTranscriptImporter : ITeamsTranscriptImporter
 
     private static List<RawTurn> ParseVtt(string path)
     {
-        // utf-8-sig equivalent: StreamReader with BOM detection strips a leading BOM.
+        // StreamReader with BOM detection strips a leading BOM.
         string content = File.ReadAllText(path, Encoding.UTF8);
         var turns = new List<RawTurn>();
 
@@ -297,7 +299,7 @@ public sealed class TeamsTranscriptImporter : ITeamsTranscriptImporter
 
 /// <summary>
 /// Meeting name/date carried by a native Teams transcript export, as extracted by
-/// <see cref="TeamsTranscriptImporter.TryReadMeta"/> (mirrors the <c>meta</c> dict of
-/// <c>teams_transcript.py</c>). Either field may be null when absent/unparseable.
+/// <see cref="TeamsTranscriptImporter.TryReadMeta"/>. Either field may be null when
+/// absent/unparseable.
 /// </summary>
 public sealed record TeamsTranscriptMeta(string? Name, string? DateStr);

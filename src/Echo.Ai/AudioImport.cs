@@ -5,8 +5,8 @@ using Echo.Core.Storage;
 namespace Echo.Ai;
 
 /// <summary>
-/// Turns an external audio (or video) file — a phone/dictaphone recording, a Teams .mp4,
-/// a WhatsApp voice note… — into a regular Echo session folder, so the normal pipeline
+/// Turns an external audio (or video) file (a phone/dictaphone recording, a Teams .mp4,
+/// a WhatsApp voice note…) into a regular Echo session folder, so the normal pipeline
 /// (transcription → CR → summary) runs on it exactly as on a recorded meeting.
 /// The file is decoded by ffmpeg into a single <c>system.wav</c> track (16 kHz mono PCM)
 /// with its <c>system.json</c> sidecar: single-track sessions are transcribed as "remote"

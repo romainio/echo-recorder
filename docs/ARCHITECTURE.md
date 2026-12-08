@@ -1,4 +1,4 @@
-# Echo, architecture (.NET 8 / C#)
+# Echo, architecture (.NET 10 / C#)
 
 Echo is a Windows meeting recorder that needs no bot in the meeting: it captures the PC's
 audio (microphone + system output), reads speaker names from the Teams window through UI
@@ -8,7 +8,7 @@ Automation, transcribes with a cloud speech model and writes the minutes with an
 
 | Concern | Choice | Why |
 |---|---|---|
-| Runtime | .NET 8, `net8.0-windows`, self-contained publish | No admin rights, one folder per user |
+| Runtime | .NET 10 (LTS), `net10.0-windows`, self-contained publish | No admin rights, one folder per user |
 | Shell | WPF + tray icon | Light, native, GPU-composited |
 | Views | WebView2 hosting `ui/index.html` and `ui/widget.html` | One HTML/CSS design; the main view is disposed when hidden to keep RAM low |
 | Audio | NAudio (WASAPI capture + endpoint loopback) + hand-written process-loopback interop | Two tracks, `mic.wav` and `system.wav`, on a shared clock |
@@ -26,7 +26,6 @@ Echo.sln
 ├─ src/Echo.Teams/  ITeamsMonitor (UIA) + Teams transcript import (.docx / .vtt)
 ├─ src/Echo.Ai/     transcription, diarisation merge, echo dedup, LLM postprocess, minutes, summary
 ├─ src/Echo.App/    WPF host: tray, windows, JS bridge, session state machine, updater
-├─ tests/Echo.Tests/ xUnit tests (all HTTP stubbed, settings in a temp profile)
 └─ ui/              HTML / CSS / JS of the main window and the recording widget
 ```
 
@@ -54,19 +53,20 @@ root; `SessionLayoutMigration` tidies older folders at startup (moves only, neve
 
 ## Distribution and updates
 
-`publish.ps1` runs the tests, publishes self-contained, bundles `ffmpeg.exe` and writes a zip
-plus `version.json` (version, relative zip URL, mandatory sha256), then builds `Echo-Setup.exe`
+A release is a self-contained build with `ffmpeg.exe` bundled: a zip plus `version.json` (version, relative zip URL, mandatory sha256), and `Echo-Setup.exe` built
 with Inno Setup (`deploy/Echo.iss`: per-user, no admin, no uninstaller of its own since Echo
 registers itself in Installed apps at startup). All three go to the GitHub release, with the FFmpeg
 binary and its complete source (LGPL). Installed copies check the latest release at startup
 (`update_url`; any other source is refused, and the page cannot change it), download and verify
 the zip, then a detached script swaps the files and keeps a `.previous` copy for rollback.
+`version.json` can carry a detached signature (`version.json.sig`, ECDSA P-256) made with a key
+kept off GitHub; once a public key is embedded (`EchoConstants.UpdatePublicKeys`), an update without
+a valid signature is refused before its manifest is read.
 
 ## Build
 
 ```powershell
 dotnet build Echo.sln -c Release
-dotnet test tests/Echo.Tests/Echo.Tests.csproj
 ```
 
 ## Known fragile points

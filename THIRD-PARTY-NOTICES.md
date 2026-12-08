@@ -18,7 +18,7 @@ each under its own license.
 - `bin/ffmpeg.exe` is a separate program called by Echo, not linked into Echo, so Echo's own code
   stays under MIT.
 
-**.NET 8 runtime, WPF and Windows Forms** (self-contained publish). License: MIT.
+**.NET 10 runtime, WPF and Windows Forms** (self-contained publish). License: MIT.
 
 ## NuGet packages
 

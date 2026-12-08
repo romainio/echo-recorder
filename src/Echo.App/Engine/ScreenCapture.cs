@@ -9,7 +9,7 @@ using WinForms = System.Windows.Forms;
 namespace Echo.App.Engine;
 
 /// <summary>
-/// Screen capture for Echo (F1) — faithful port of <c>screen_capture.py</c>.
+/// Screen capture for Echo.
 ///
 /// Two uses:
 ///   1) AUTO: during a Teams meeting, saves an image on each notable screen change
@@ -17,7 +17,7 @@ namespace Echo.App.Engine;
 ///      <c>&lt;session&gt;\Captures</c>.
 ///   2) MANUAL: <see cref="CaptureNow"/> photographs the screen on demand.
 ///
-/// Robust, config-free choices mirroring Python:
+/// Robust, config-free choices:
 ///   - grabs ALL monitors at once (GDI+ CopyFromScreen over the virtual screen) →
 ///     robust to multi-monitor + DPI scaling;
 ///   - change detection via a 32×32 grayscale signature + MAD (mean absolute
@@ -25,9 +25,9 @@ namespace Echo.App.Engine;
 ///   - in AUTO, captures ONLY when Teams is foreground → never captures the user's
 ///     other apps (privacy + less noise).
 ///
-/// Assumed limit (as in Python): the FIRST frame is the reference only (never
-/// saved), so a slide already on screen at start and never changed is not
-/// auto-captured — that is the manual button's job.
+/// Assumed limit: the FIRST frame is the reference only (never saved), so a slide
+/// already on screen at start and never changed is not auto-captured: that is the
+/// manual button's job.
 /// </summary>
 public static class ScreenCapture
 {
@@ -239,7 +239,7 @@ public static class ScreenCapture
                             {
                                 var p = SaveCapture(img, folder!, "Slide");
                                 lastSave = now;
-                                Log.Info($"auto capture -> {Path.GetFileName(p)}");
+                                Log.Info($"auto capture -> {Echo.Core.Storage.LogRef.File(p)}");
                             }
                         }
                         lastSig = sig;
@@ -255,7 +255,8 @@ public static class ScreenCapture
     /// <summary>
     /// Re-encode an image file as a resized JPEG data-URI (thumbnail ≤ <paramref name="maxPx"/> px,
     /// quality <paramref name="quality"/>) for inline display without <c>file://</c> (CSP-safe).
-    /// Mirrors <c>get_last_capture</c> (420/70) and <c>_captures_data</c> (900/72). Null on error.
+    /// Used by <c>get_last_capture</c> (420/70) and the session detail captures (900/72). Null
+    /// on error.
     /// </summary>
     public static string? ThumbnailDataUri(string path, int maxPx, long quality)
     {
@@ -277,7 +278,7 @@ public static class ScreenCapture
             dst.Save(ms, enc, ep);
             return "data:image/jpeg;base64," + Convert.ToBase64String(ms.ToArray());
         }
-        catch (Exception ex) { Log.Error($"thumbnail {Path.GetFileName(path)}", ex); return null; }
+        catch (Exception ex) { Log.Error($"thumbnail {Echo.Core.Storage.LogRef.File(path)}", ex); return null; }
     }
 
     /// <summary>Aspect-preserving fit that only downsizes (like PIL Image.thumbnail).</summary>
